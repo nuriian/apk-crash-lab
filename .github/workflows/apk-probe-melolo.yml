@@ -42,15 +42,15 @@ jobs:
 
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SERIES_ID: ${{ inputs.series_id }}
+          VID: ${{ inputs.vid }}
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
-          env:
-            SERIES_ID: ${{ inputs.series_id }}
-            VID: ${{ inputs.vid }}
           script: bash ci/probe-melolo.sh
 
       - name: Upload capture log
