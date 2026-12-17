@@ -92,7 +92,12 @@ say "pid before frida=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
 # ---- attach frida via python driver (same version as server; CLI flags differ per release) ----
 say "attaching frida..."
 rm -f frida.log
-python3 -u ci/frida/run_hook.py > frida.log 2>&1 &
+WIRE_MODE="${WIRE_MODE:-0}"
+if [ "$WIRE_MODE" = "1" ]; then
+  python3 -u ci/frida/run_wire.py > frida.log 2>&1 &
+else
+  python3 -u ci/frida/run_hook.py > frida.log 2>&1 &
+fi
 FRIDA_PID=$!
 sleep 15
 say "frida log head:"
@@ -136,13 +141,6 @@ say "ep2: $(texts_of window_ep2.xml)"
 sleep 5
 kill $FRIDA_PID 2>/dev/null || true
 sleep 3
-
-# ---- wire-header probe: second frida session dumping TTNet/Cronet request building ----
-say "wire probe (attach + dump headers for ~60s while playing)..."
-timeout 80 python3 -u ci/frida/run_wire.py > wire.log 2>&1 || true
-sleep 1
-say "=== WIRE CAPTURE ==="
-grep -aE "WIRE|hooked|Builder methods|found" wire.log 2>/dev/null | head -300 || head -100 wire.log
 
 say "=== FRIDA CAPTURE ==="
 grep -aE "FRIDA|DRM |VM-REQ|VM-RESP|kek|mainUrl|hooked" frida.log 2>/dev/null | head -200 || head -100 frida.log
