@@ -1,4 +1,4 @@
-// Melolo SPADE plaintext probe v2: capture the DECRYPTED main_url inside the app.
+// Melolo SPADE plaintext probe v3: capture the DECRYPTED main_url inside the app.
 //
 // Why: fplay (fallback_api) answers plain HTTP 200 but its main_url is an HPKE
 // (X25519 + ChaCha20-Poly1305) sealed blob (SPADE V2, option 0x756a in
@@ -68,7 +68,7 @@ Java.perform(function () {
     } else { log("MediaPlayer.setDataSource not found"); }
   } catch (e) { log("hook setDataSource fail: " + e); }
 
-  // ---- 2) Native SPADE crypto: wait for libttmplayer, then hook helpers ----
+  // ---- 2) Native SPADE crypto: wait for libttcrypto, then hook helpers ----
   // v2 fix: v1 attached EVP_AEAD_CTX_open from app_process64 (system process),
   // because the app process had not loaded libttmplayer at spawn yet.  Now we
   // poll for the module *in this process* and only resolve exports from it.
@@ -95,9 +95,24 @@ Java.perform(function () {
   function hookNativeOnce() {
     if (spadeNativeHooked) return true;
     var mod = null;
-    try { mod = Process.findModuleByName("libttmplayer.so"); } catch (e) {}
+    // Crypto exports live in libttcrypto.so (libttmplayer only IMPORTS them;
+    // DT_NEEDED libttcrypto.so).  Hooking the importing module misses.
+    try { mod = Process.findModuleByName("libttcrypto.so"); } catch (e) {}
+    if (!mod) {
+      // Fallback: first module *in this process* that exports EVP_AEAD_CTX_open
+      // and is not a system/app_process module.
+      var all = Process.enumerateModules();
+      for (var mi = 0; mi < all.length; mi++) {
+        var mn = all[mi].name;
+        if (mn.indexOf("app_process") >= 0 || mn.indexOf("libjavacrypto") >= 0) continue;
+        try {
+          var cand = all[mi].getExportByName("EVP_AEAD_CTX_open");
+          if (cand) { mod = all[mi]; log("crypto owner fallback module=" + mn + " path=" + mod.path); break; }
+        } catch (e) {}
+      }
+    }
     if (!mod) return false;
-    log("libttmplayer loaded base=" + mod.base + " size=" + mod.size + " path=" + mod.path);
+    log("crypto module loaded name=" + mod.name + " base=" + mod.base + " size=" + mod.size + " path=" + mod.path);
     var done = 0;
     function attachExport(name, handlers) {
       var addr = null;
@@ -105,7 +120,7 @@ Java.perform(function () {
       if (!addr) {
         try { addr = Module.getExportByName(mod.name, name); } catch (e) {}
       }
-      if (!addr) { log("export miss " + name + " in libttmplayer"); return; }
+      if (!addr) { log("export miss " + name + " in " + mod.name); return; }
       try {
         Interceptor.attach(addr, handlers);
         log("hooked native " + name + " @ " + addr);
@@ -176,13 +191,13 @@ Java.perform(function () {
     return spadeNativeHooked;
   }
   if (!hookNativeOnce()) {
-    log("libttmplayer not loaded at spawn; polling every 2s");
+    log("crypto module (libttcrypto) not loaded at spawn; polling every 2s");
     var tries = 0;
     var iv = setInterval(function () {
       tries++;
       if (hookNativeOnce() || tries > 60) {
         clearInterval(iv);
-        if (!spadeNativeHooked) log("libttmplayer never loaded after 120s (Java hooks still active)");
+        if (!spadeNativeHooked) log("crypto module never loaded after 120s (Java hooks still active)");
       }
     }, 2000);
   }
@@ -221,5 +236,5 @@ Java.perform(function () {
     log("hooked PlayerApiService (observe)");
   } catch (e) { log("hook PlayerApiService fail: " + e); }
 
-  log("spade probe v2 installed");
+  log("spade probe v3 installed");
 });
