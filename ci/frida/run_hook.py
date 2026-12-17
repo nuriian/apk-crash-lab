@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Frida driver: attach to Melolo, load hook script, stream messages until killed.
-Same frida version as server (pinned in probe). Usage: run_hook.py [package]"""
+"""Frida driver v2: watch for Melolo processes and (re)attach the hook whenever a
+NEW pid for the package appears. Run-10 autopsy: player ran in a different pid (4959)
+than the one attached at start (5472) -> hooks never fired. This driver polls and
+attaches to every fresh pid for the package."""
 import sys, time
 try:
     import frida
@@ -10,12 +12,11 @@ except Exception as e:
 print(f"[driver] frida client {frida.__version__}", flush=True)
 PKG = sys.argv[1] if len(sys.argv) > 1 else "com.worldance.drama"
 SCRIPT = "ci/frida/melolo_hook.js"
+SRC = open(SCRIPT).read()
 
 def on_message(message, data):
     t = message.get("type")
-    if t == "send":
-        print("[FRIDA] " + str(message.get("payload")), flush=True)
-    elif t == "log":
+    if t in ("send", "log"):
         print("[FRIDA] " + str(message.get("payload")), flush=True)
     elif t == "error":
         print("[FRIDA-ERR] " + str(message.get("stack") or message), flush=True)
@@ -24,43 +25,46 @@ def on_message(message, data):
 
 device = frida.get_usb_device(timeout=30)
 print(f"[driver] device: {device}", flush=True)
-# enumerate to verify server comms
-try:
-    procs = device.enumerate_processes()
-    print(f"[driver] processes: {len(procs)}", flush=True)
+
+sessions = {}  # pid -> session
+
+def attach_pid(pid):
+    if pid in sessions:
+        return
+    try:
+        s = device.attach(pid)
+        sc = s.create_script(SRC)
+        sc.on("message", on_message)
+        sc.load()
+        sessions[pid] = s
+        print(f"[driver] attached+loaded pid={pid}", flush=True)
+    except Exception as e:
+        print(f"[driver] attach pid={pid} FAILED: {e}", flush=True)
+
+deadline = time.time() + 900  # 15 min watch window (probe kills us earlier anyway)
+while time.time() < deadline:
+    try:
+        procs = device.enumerate_processes()
+    except Exception as e:
+        print(f"[driver] enumerate err: {e}", flush=True)
+        time.sleep(3)
+        continue
+    seen = set()
     for p in procs:
-        if PKG in (p.name or ""):
-            print(f"[driver] found: pid={p.pid} name={p.name}", flush=True)
-except Exception as e:
-    print(f"[driver] enumerate FAILED: {e}", flush=True)
-
-pid = None
-for p in device.enumerate_processes():
-    if PKG in (p.name or ""):
-        pid = p.pid
-        break
-if pid is None:
-    print("[driver] app not running yet; spawning", flush=True)
-    pid = device.spawn([PKG])
-    session = device.attach(pid)
-    src = open(SCRIPT).read()
-    script = session.create_script(src)
-    script.on("message", on_message)
-    script.load()
-    print("[driver] script loaded (spawn), resuming", flush=True)
-    device.resume(pid)
-else:
-    print(f"[driver] attaching to running pid={pid}", flush=True)
-    session = device.attach(pid)
-    src = open(SCRIPT).read()
-    script = session.create_script(src)
-    script.on("message", on_message)
-    script.load()
-    print("[driver] script loaded (attach)", flush=True)
-
-# stay alive until killed by probe (SIGTERM)
-try:
-    while True:
-        time.sleep(5)
-except KeyboardInterrupt:
-    pass
+        name = p.name or ""
+        if PKG in name:
+            seen.add(p.pid)
+            if p.pid not in sessions:
+                print(f"[driver] new proc pid={p.pid} name={name}", flush=True)
+                attach_pid(p.pid)
+    # prune dead sessions
+    for pid in list(sessions.keys()):
+        if pid not in seen:
+            try:
+                sessions[pid].detach()
+            except Exception:
+                pass
+            del sessions[pid]
+            print(f"[driver] detached dead pid={pid}", flush=True)
+    time.sleep(3)
+print("[driver] watch window ended", flush=True)
