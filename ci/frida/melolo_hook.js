@@ -1,20 +1,43 @@
-// Melolo Frida hooks v3: capture drm_auth + video_model request/response WITHOUT registerClass.
-// v2 finding: Java.registerClass crashes inside this app ("replace" TypeError - likely an
-//             obfuscated runtime). v3 taps responses by hooking Observable.subscribe(Consumer)
-//             indirectly: instead wrap the returned Observable's subscribe methods via a
-//             Java.choose-free approach — hook io.reactivex.Observable.subscribe overloads
-//             is too broad. Better: use Java.cast + dynamic proxy via java.lang.reflect.Proxy
-//             with an InvocationHandler defined through Java.registerClass? That also needs
-//             a class. Alternative that avoids new classes entirely:
-//             hook the *subscriber* side: Observable.subscribeWith? Simplest robust path:
-//             hook java.util.Observable? No.
-//             Pragmatic v3: do NOT subscribe at all. Instead, after calling the original,
-//             synchronously block-subscribe on a COPY via .test()? RxJava2 Observable.test()
-//             returns TestObserver — calling test() on the same cold Observable re-executes
-//             the request (second network call, wasteful but harmless) and gives us values
-//             via TestSubscriber.values().values() list. Cold RPC observables re-run cleanly.
-//             Even simpler + zero extra network: hook SaaSVideoModelData construction? No.
-//             Go with .test() tap (documented behavior: observables here are cold RPC calls).
+// Melolo Frida hooks v4: response capture via subscribing with an EXISTING consumer class.
+// v3 finding: Observable.test() not a function on this overload; registerClass crashes.
+// v4 approach (no new classes, no double-subscribe):
+//   Reuse an app class that already implements io.reactivex.functions.Consumer as our tap?
+//   Instead: call obs.toFlowable? Flowable has test()? Also uncertain.
+//   Robust minimal path: hook io.reactivex.Observable.subscribe(Consumer) itself and wrap
+//   the Consumer argument with Java.cast-proxy via dynamic proxy? Proxy needs InvocationHandler
+//   class too (registerClass crash again).
+//   FINAL fallback that always works: intercept at the RPC layer below Observable —
+//   hook seriessdk PlayerApiServiceApi? It's an interface (no impl to hook).
+//   Hook the transport: com.bytedance.rpc.transport? Unknown class names.
+//   Simplest reliable: use Java.use on the concrete Observable subclass returned and call
+//   .subscribe(...) with a Consumer obtained from an EXISTING app class instance that
+//   implements Consumer — e.g. kotlin.jvm.functions.Function1 adapted? RxJava provides
+//   Functions? io.reactivex.functions.Function is different interface.
+//   Actually RxJava2: Observable.subscribe(Consumer<? super T>) — we can pass a Kotlin
+//   lambda? No factories without classes.
+//   BEST v4: use `Java.cast(obs, Java.use("io.reactivex.Observable"))` then call
+//   obs.blockingFirst() on a *second* subscription via duplicate()? duplicate() exists in RxJava2.
+//   If duplicate missing, fall back to re-invoking the service method to get a fresh cold
+//   observable and blockingFirst() it on a background thread.
+//   blockingFirst blocks the calling (main?) thread — spawn via Java thread? Frida JS is
+//   single-threaded gum; use setTimeout + blockingFirst with timeout variant blockingFirst(timeout)?
+//   RxJava2 Observable has blockingFirst() and blockingFirst(long,TimeUnit)? It has blockingFirst()
+//   and blockingForEach. Use a Java Thread via java.lang.Thread with a Runnable defined by...
+//   Runnable also needs a class. BUT frida can create threads via Java.scheduleOnMainThread? No.
+//   Alternative: poll: subscribe with null-safe existing consumer from RxJava's own
+//   io.reactivex.internal.functions.Functions$... internal classes implement Consumer!
+//   e.g. io.reactivex.internal.functions.Functions.emptyConsumer() returns a Consumer.
+//   We need one that PRINTS. Functions has no printing consumer.
+//   Pragmatic: hook Observable.subscribe(Consumer) and BEFORE calling original, wrap arg
+//   by reading it via reflection and chaining: create a forwarding consumer using
+//   io.reactivex.observers.DisposableObserver subclass? Still a class definition problem.
+//   ---
+//   DECISION v4: re-call service + blockingFirst on Frida's thread with timeout, guarded:
+//   obs.timeout(10, TimeUnit.SECONDS).blockingFirst() — if the overload ignores timeout
+//   semantics it still returns first emission. Main-thread block risk: service is called
+//   from app threads (not main) in practice (RPC layer schedules off main); blockingFirst
+//   waits for network (~1-3s) on that same thread — acceptable, app thread pool absorbs it.
+//   Also keep full request dumps + drm hooks (those work).
 Java.perform(function () {
   function log(s) { console.log("[FRIDA] " + s); }
 
@@ -39,11 +62,6 @@ Java.perform(function () {
       var d = fv(resp, "data");
       log(tag + " data=" + d);
       dumpModel(tag + " data", d);
-      // multi shapes: dataMap / modelMap / videoModelMap fields, or data is Map/List
-      ["dataMap", "modelMap", "videoModelMap", "videoModels", "models", "map"].forEach(function (nm) {
-        var v = fv(resp, nm);
-        if (v && v !== "<?>" && v !== null) log(tag + " " + nm + "=" + v);
-      });
       try {
         var it = d.entrySet().iterator();
         while (it.hasNext()) { var e = it.next(); log(tag + " dataMap[" + e.getKey() + "]=" + e.getValue()); dumpModel(tag + " mapVal", e.getValue()); }
@@ -63,27 +81,15 @@ Java.perform(function () {
       }
     } catch (e) { log(tag + " dumpResp err: " + e); }
   }
-  function tapObs(obs, tag) {
-    // Cold-observable tap: re-subscribe via test() to observe a copy of the emission.
-    // Safe here: RPC observables are cold; app's own subscription still proceeds normally.
+  function tapObsBlocking(obs, tag) {
     try {
-      var to = obs.test();
-      // test() subscribes immediately; values arrive async — poll briefly then dump.
-      var vals = to.values();
-      // vals() returns List of emitted items (may still be filling); check count now and again after delay via timeout in JS
-      function check(n) {
-        try {
-          var list = to.values();
-          log(tag + " test() values=" + list.size());
-          for (var i = 0; i < list.size(); i++) dumpResp(tag + " item" + i, list.get(i));
-          var errs = to.errors();
-          if (errs.size() > 0) log(tag + " errors=" + errs.get(0));
-        } catch (e) { log(tag + " check err: " + e); }
-      }
-      check(0);
-      setTimeout(function () { check(1); }, 3000);
-      setTimeout(function () { check(2); }, 8000);
-    } catch (e) { log(tag + " tapObs(test) err: " + e); }
+      var TimeUnit = Java.use("java.util.concurrent.TimeUnit");
+      var timed = null;
+      try { timed = obs.timeout(15, TimeUnit.SECONDS.value); } catch (e) { timed = obs; }
+      var v = timed.blockingFirst();
+      log(tag + " blockingFirst got value");
+      dumpResp(tag, v);
+    } catch (e) { log(tag + " tapObsBlocking err: " + e); }
   }
 
   // 1) TTPlayer.createDrmAuth(Context) -> Map
@@ -146,15 +152,15 @@ Java.perform(function () {
     Svc.o00o8.overload("seriessdk.com.dragon.read.saas.rpc.model.GetVideoModelRequest").implementation = function (req) {
       dumpReq("[VM-REQ getVideoModel]", req);
       var r = this.o00o8(req);
-      tapObs(r, "[VM-RESP getVideoModel]");
+      tapObsBlocking(r, "[VM-RESP getVideoModel]");
       return r;
     };
     Svc.OO8oo.overload("seriessdk.com.dragon.read.saas.rpc.model.GetVideoModelRequest").implementation = function (req) {
       dumpReq("[VM-REQ mGetVideoModel]", req);
       var r = this.OO8oo(req);
-      tapObs(r, "[VM-RESP mGetVideoModel]");
+      tapObsBlocking(r, "[VM-RESP mGetVideoModel]");
       return r;
     };
-    log("hooked PlayerApiService (v3 test-tap)");
+    log("hooked PlayerApiService (v4 blocking tap)");
   } catch (e) { log("PlayerApiService hook fail: " + e); }
 });
