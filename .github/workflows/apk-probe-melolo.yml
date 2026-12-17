@@ -66,9 +66,7 @@ jobs:
           path: |
             crash.log
             logcat.txt
-            flows.mitm
-            flows_summary.txt
-            mitm_stdout.log
+            frida.log
             win_step*.xml
             window_*.xml
             screen_*.png
