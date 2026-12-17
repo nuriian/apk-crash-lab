@@ -1,0 +1,62 @@
+name: melolo-ref-test
+run-name: "melolo ref test ${{ inputs.vid }}"
+on:
+  workflow_dispatch:
+    inputs:
+      vid:
+        description: "video id"
+        required: true
+        default: "7716974519092530181"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run reference script's exact stream call from GH runner IP
+        env:
+          VID: ${{ inputs.vid }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request, urllib.parse, uuid
+          VID = os.environ["VID"]
+          P = {
+              "aid": "645713", "app_name": "Melolo", "version_code": "54418", "version_name": "5.4.4",
+              "device_platform": "android", "os": "android", "ssmix": "a",
+              "device_type": "A5010", "device_brand": "OnePlus",
+              "language": "in", "os_api": "28", "os_version": "9",
+              "manifest_version_code": "54418", "resolution": "720*1280", "dpi": "240",
+              "update_version_code": "54418", "current_region": "ID", "carrier_region": "id",
+              "app_language": "id", "sys_language": "en", "app_region": "ID", "sys_region": "US",
+              "mcc_mnc": "51008", "carrier_region_v2": "510", "user_language": "id",
+              "time_zone": "Asia/Jakarta", "ui_language": "en",
+              "device_id": "6613314065056040450", "iid": "7681752855364060981",
+              "cdid": "57e2b6c0-2db4-4e9c-a1f2-374a11fdae66",
+          }
+          H = {
+              "User-Agent": "com.worldance.drama/54418 (Linux; U; Android 9; in; A5010; Build/PI;tt-ok/4.12.0.2)",
+              "Accept": "application/json; charset=utf-8",
+              "Content-Type": "application/json; charset=utf-8",
+              "age-range": "2", "sdk-version": "2",
+          }
+          BODY = {
+              "biz_param": {"detail_page_version": 0, "device_level": 3, "disable_digg_stat": False,
+                            "disable_video_relate_book": False, "need_all_video_definition": True,
+                            "need_mp4_align": False, "use_os_player": False, "use_server_dns": False,
+                            "video_platform": 1024},
+              "mixed_video_id_map": {"1": [VID]},
+              "video_id": VID,
+          }
+          url = "https://api.tmtreader.com/novel/player/multi_video_model/v1/?" + urllib.parse.urlencode(P)
+          req = urllib.request.Request(url, data=json.dumps(BODY).encode(), headers=H, method="POST")
+          with urllib.request.urlopen(req, timeout=30) as r:
+              j = json.loads(r.read().decode(errors="replace"))
+              print("REF code=", j.get("code"), "msg=", j.get("message"), "debug=", str(j.get("debug_info",""))[:160])
+              d = j.get("data") or {}
+              info = d.get(VID) if isinstance(d, dict) else None
+              if info and info.get("video_model"):
+                  vm = json.loads(info["video_model"])
+                  for k, it in sorted((vm.get("video_list") or {}).items()):
+                      print("STREAM", k, it.get("definition"), base64.b64decode(it.get("main_url","")).decode()[:160])
+              else:
+                  print("data:", json.dumps(d)[:600])
+          PY
