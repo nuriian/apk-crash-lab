@@ -70,4 +70,5 @@ jobs:
             win_step*.xml
             window_*.xml
             screen_*.png
+            wire.log
           if-no-files-found: ignore
