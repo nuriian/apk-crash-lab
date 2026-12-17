@@ -10,6 +10,10 @@ on:
         description: "Episode vid yang ditargetkan"
         required: true
         default: "7716974519092530181"
+      title:
+        description: "Judul untuk pencarian in-app"
+        required: false
+        default: "Love Too Loud to Hide"
       release_tag:
         description: "Tag release berisi split Melolo (kosongkan kalau pakai apk/ di repo)"
         required: false
@@ -45,6 +49,7 @@ jobs:
         env:
           SERIES_ID: ${{ inputs.series_id }}
           VID: ${{ inputs.vid }}
+          TITLE: ${{ inputs.title }}
         with:
           api-level: 34
           arch: x86_64
