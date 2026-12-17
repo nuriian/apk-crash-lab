@@ -1,0 +1,71 @@
+name: apk-probe
+on:
+  workflow_dispatch:
+    inputs:
+      series_id:
+        description: "Series/book id drama yang dibuka"
+        required: true
+        default: "7714309676715756549"
+      vid:
+        description: "Episode vid yang ditargetkan"
+        required: true
+        default: "7716974519092530181"
+      release_tag:
+        description: "Tag release berisi split Melolo (kosongkan kalau pakai apk/ di repo)"
+        required: false
+        default: ""
+      asset_name:
+        description: "Nama asset zip berisi splits (cth: melolo-5.5.8.zip)"
+        required: false
+        default: ""
+
+jobs:
+  boot-and-crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unduh splits dari release (kalau release_tag diisi)
+        if: inputs.release_tag != ''
+        run: |
+          curl -sL -o melolo.zip "https://github.com/${{ github.repository }}/releases/download/${{ inputs.release_tag }}/${{ inputs.asset_name }}"
+          mkdir -p apk && unzip -o melolo.zip -d apk
+          ls -la apk/
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          env:
+            SERIES_ID: ${{ inputs.series_id }}
+            VID: ${{ inputs.vid }}
+          script: bash ci/probe-melolo.sh
+
+      - name: Upload capture log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: melolo-capture
+          path: |
+            crash.log
+            logcat.txt
+            early.log
+            window1.xml
+            window2.xml
+            window3.xml
+            screen1.png
+            screen2.png
+            screen3.png
+          if-no-files-found: ignore
