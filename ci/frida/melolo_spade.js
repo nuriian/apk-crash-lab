@@ -1,4 +1,4 @@
-// Melolo SPADE plaintext probe v1: capture the DECRYPTED main_url inside the app.
+// Melolo SPADE plaintext probe v2: capture the DECRYPTED main_url inside the app.
 //
 // Why: fplay (fallback_api) answers plain HTTP 200 but its main_url is an HPKE
 // (X25519 + ChaCha20-Poly1305) sealed blob (SPADE V2, option 0x756a in
@@ -42,9 +42,8 @@ Java.perform(function () {
         var opt = arguments[0], val = arguments[1];
         var vs = str(val);
         // SPADE options: 0x756a (30058) V2, 0x90 (144) V1; also log encryption keys set on option 0x40 (64)
-        if (opt === 0x756a || opt === 0x90 || opt === 0x40 || looksInteresting(vs)) {
-          log("setStringOption opt=0x" + opt.toString(16) + " (" + opt + ") val=" +
-              (vs.length > 700 ? vs.slice(0, 700) + "...(" + vs.length + ")" : vs));
+        if (opt === 0x756a || opt === 0x90 || opt === 0x40 || opt === 0x1d7 || opt === 0x1d8 || opt === 0x1ce || looksInteresting(vs) || vs.length > 120) {
+          log("setStringOption opt=0x" + opt.toString(16) + " (" + opt + ") len=" + vs.length + " val=" + vs);
         }
         return this.setStringOption(opt, val);
       };
@@ -60,7 +59,7 @@ Java.perform(function () {
         ov.implementation = function () {
           for (var i = 0; i < arguments.length; i++) {
             var a = str(arguments[i]);
-            if (a.indexOf("http") >= 0) log("setDataSource arg" + i + "=" + (a.length > 700 ? a.slice(0, 700) + "...(" + a.length + ")" : a));
+            if (a.indexOf("http") >= 0) log("setDataSource arg" + i + " len=" + a.length + " FULL=" + a);
           }
           return this.setDataSource.apply(this, arguments);
         };
@@ -69,44 +68,124 @@ Java.perform(function () {
     } else { log("MediaPlayer.setDataSource not found"); }
   } catch (e) { log("hook setDataSource fail: " + e); }
 
-  // ---- 2) Native EVP_AEAD_CTX_open plaintext capture ----
-  try {
-    var mod = Process.findModuleByName("libttmplayer.so");
-    if (!mod) { log("libttmplayer not loaded yet (will retry via enumerateModules poll)"); }
-    else { log("libttmplayer base=" + mod.base + " size=" + mod.size); }
-    var addr = null;
-    try { addr = mod ? mod.getExportByName("EVP_AEAD_CTX_open") : null; } catch (e) { addr = null; }
-    if (!addr) {
-      // EVP functions may live in libcrypto loaded by ttmplayer; search all modules
-      var mods = Process.enumerateModules();
-      for (var i = 0; i < mods.length; i++) {
-        try { var a2 = mods[i].getExportByName("EVP_AEAD_CTX_open"); if (a2) { addr = a2; log("EVP_AEAD_CTX_open in " + mods[i].name + " @ " + a2); break; } } catch (e) {}
+  // ---- 2) Native SPADE crypto: wait for libttmplayer, then hook helpers ----
+  // v2 fix: v1 attached EVP_AEAD_CTX_open from app_process64 (system process),
+  // because the app process had not loaded libttmplayer at spawn yet.  Now we
+  // poll for the module *in this process* and only resolve exports from it.
+  // If libttmplayer does not export the symbol directly, its PLT import still
+  // lands in the app's crypto implementation; Interceptor on the PLT stub via
+  // Module.getExportByName on the owning module is the correct target.
+  var spadeNativeHooked = false;
+  function hex(ptr, len) {
+    try {
+      if (!ptr || ptr.isNull() || !len || len <= 0 || len > 8192) return "";
+      return hexdump(ptr, { length: len, ansi: false })
+        .split("\n").map(function (l) { return l.replace(/^[^|]*\|/, "").replace(/\|.*$/, "").replace(/[^0-9a-fA-F]/g, ""); }).join("").toLowerCase();
+    } catch (e) { return "err:" + e; }
+  }
+  function bytesToText(ptr, len) {
+    try {
+      if (!ptr || ptr.isNull() || !len || len <= 0 || len > 8192) return "";
+      var u8 = new Uint8Array(Memory.readByteArray(ptr, len));
+      var out = "";
+      for (var i = 0; i < u8.length; i++) out += String.fromCharCode(u8[i]);
+      return out;
+    } catch (e) { return ""; }
+  }
+  function hookNativeOnce() {
+    if (spadeNativeHooked) return true;
+    var mod = null;
+    try { mod = Process.findModuleByName("libttmplayer.so"); } catch (e) {}
+    if (!mod) return false;
+    log("libttmplayer loaded base=" + mod.base + " size=" + mod.size + " path=" + mod.path);
+    var done = 0;
+    function attachExport(name, handlers) {
+      var addr = null;
+      try { addr = mod.getExportByName(name); } catch (e) {}
+      if (!addr) {
+        try { addr = Module.getExportByName(mod.name, name); } catch (e) {}
       }
+      if (!addr) { log("export miss " + name + " in libttmplayer"); return; }
+      try {
+        Interceptor.attach(addr, handlers);
+        log("hooked native " + name + " @ " + addr);
+        done++;
+      } catch (e) { log("attach fail " + name + ": " + e); }
     }
-    if (addr) {
-      Interceptor.attach(addr, {
-        onEnter: function (args) {
-          // EVP_AEAD_CTX_open(ctx, out, out_len, out_maxlen, nonce, nonce_len, in, in_len, ad, ad_len)
-          this.outPtr = args[1]; this.inPtr = args[6]; this.inLen = args[7].toInt32();
-          this.outLenPtr = args[2];
-        },
-        onLeave: function (retval) {
-          try {
-            if (retval.toInt32() !== 1) return;
-            var outLen = 0;
-            try { outLen = this.outLenPtr.readU64().toNumber(); } catch (e) {}
-            if (!outLen || outLen <= 0 || outLen > 8192) return;
-            var s = "";
-            try { s = this.outPtr.readUtf8String(outLen); } catch (e) { try { s = this.outPtr.readCString(); } catch (e2) {} }
-            if (s && (s.indexOf("http") >= 0 || s.indexOf("melolostatic") >= 0 || s.indexOf("video/tos") >= 0 || s.indexOf("byteintlapi") >= 0)) {
-              log("EVP_AEAD_CTX_open PLAINTEXT len=" + outLen + ": " + s);
-            }
-          } catch (e) { log("aead onLeave err: " + e); }
-        }
-      });
-      log("hooked EVP_AEAD_CTX_open @ " + addr);
-    } else { log("EVP_AEAD_CTX_open export not found (Java hooks still active)"); }
-  } catch (e) { log("native hook fail: " + e); }
+    // EVP_AEAD_CTX_open(ctx, out, out_len*, out_maxlen, nonce, nonce_len, in, in_len, ad, ad_len)
+    // The symbol may be imported; Frida can still attach to the resolved PLT target
+    // through the owning module.  Read out_len in onLeave (size_t*).
+    attachExport("EVP_AEAD_CTX_open", {
+      onEnter: function (args) {
+        this.outPtr = args[1];
+        this.outLenPtr = args[2];
+        this.inPtr = args[6];
+        this.inLen = 0;
+        try { this.inLen = args[7].toInt32(); } catch (e) {}
+        this.noncePtr = args[4];
+        this.nonceLen = 0;
+        try { this.nonceLen = args[5].toInt32(); } catch (e) {}
+      },
+      onLeave: function (retval) {
+        try {
+          if (retval.toInt32() !== 1) return;
+          var outLen = 0;
+          try { outLen = this.outLenPtr.readU64().toNumber(); } catch (e) {}
+          if (!outLen || outLen <= 0 || outLen > 8192) return;
+          var txt = bytesToText(this.outPtr, outLen);
+          var h = hex(this.outPtr, outLen);
+          if (txt.indexOf("http") >= 0 || txt.indexOf("melolostatic") >= 0 || txt.indexOf("video/tos") >= 0 || txt.indexOf("byteintlapi") >= 0 || txt.indexOf("fplay") >= 0) {
+            log("EVP_AEAD_CTX_open PLAINTEXT len=" + outLen + ": " + txt);
+            log("EVP_AEAD_CTX_open PLAINTEXT_HEX len=" + outLen + ": " + h);
+          }
+        } catch (e) { log("aead onLeave err: " + e); }
+      }
+    });
+    // X25519(out, priv, pub): capture the ephemeral private/public pair + shared secret input
+    attachExport("X25519", {
+      onEnter: function (args) {
+        this.outPtr = args[0];
+        this.privPtr = args[1];
+        this.pubPtr = args[2];
+        try { log("X25519 priv=" + hex(args[1], 32) + " pub_enc=" + hex(args[2], 32)); } catch (e) {}
+      },
+      onLeave: function (retval) {
+        try { if (retval.toInt32() === 1) log("X25519 shared=" + hex(this.outPtr, 32)); } catch (e) {}
+      }
+    });
+    attachExport("X25519_public_from_private", {
+      onEnter: function (args) {
+        try { log("X25519_public_from_private priv=" + hex(args[1], 32) + " out_before=" + hex(args[0], 32)); } catch (e) {}
+        this.outPtr = args[0];
+      },
+      onLeave: function (retval) {
+        try { log("X25519_public_from_private out=" + hex(this.outPtr, 32)); } catch (e) {}
+      }
+    });
+    // HKDF(keylen, key, salt, info, ...) — variants differ; log the first pointer/length args best-effort.
+    attachExport("HKDF", {
+      onEnter: function (args) {
+        try {
+          log("HKDF args0=" + args[0] + " args1=" + args[1] + " args2=" + args[2] + " args3=" + args[3] + " args4=" + args[4] +
+              " key32=" + hex(args[1], 32) + " salt=" + hex(args[2], 16));
+        } catch (e) { log("HKDF log err " + e); }
+      }
+    });
+    spadeNativeHooked = done > 0;
+    log("native spade hooks installed=" + done);
+    return spadeNativeHooked;
+  }
+  if (!hookNativeOnce()) {
+    log("libttmplayer not loaded at spawn; polling every 2s");
+    var tries = 0;
+    var iv = setInterval(function () {
+      tries++;
+      if (hookNativeOnce() || tries > 60) {
+        clearInterval(iv);
+        if (!spadeNativeHooked) log("libttmplayer never loaded after 120s (Java hooks still active)");
+      }
+    }, 2000);
+  }
 
   // ---- 4) Observe PlayerApiService (proven pattern, keeps playback flowing) ----
   try {
@@ -142,5 +221,5 @@ Java.perform(function () {
     log("hooked PlayerApiService (observe)");
   } catch (e) { log("hook PlayerApiService fail: " + e); }
 
-  log("spade probe v1 installed");
+  log("spade probe v2 installed");
 });
