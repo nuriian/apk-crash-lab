@@ -62,10 +62,15 @@ jobs:
             crash.log
             logcat.txt
             early.log
-            window1.xml
-            window2.xml
-            window3.xml
-            screen1.png
-            screen2.png
-            screen3.png
+            window_age1.xml
+            window_age2.xml
+            window_after_age1.xml
+            window_after_age2.xml
+            window_detail.xml
+            window_play1.xml
+            window_play2.xml
+            window_fallback.xml
+            screen_detail.png
+            screen_play1.png
+            screen_play2.png
           if-no-files-found: ignore
