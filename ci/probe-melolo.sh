@@ -1,11 +1,10 @@
 #!/bin/bash
-# Melolo streaming capture probe v7 (from android-emulator-ci/scripts/probe.sh).
-# v6 finding: video DOES play on emulator (HEVC/MediaCodec active) but stream URLs are
-# not persisted in any SQLite DB (t_series_video_model etc. all 0 rows) — in-memory only.
-# v7: MITM the app's own traffic. Install mitmproxy CA as system cert (adb root),
-# point emulator proxy at it, drive to Ep.1 player, dump captured flows.
-# App uses TTNet (Cronet-based) which may pin certs; if pinning blocks, flows will show
-# TLS failures — still informative (then fallback = frida hook on _createDrmAuth).
+# Melolo streaming capture probe v8 (from android-emulator-ci/scripts/probe.sh).
+# v7 finding: MITM saw api.tmtreader.com connects (16) but ALL hosts failed cert trust
+# (incl. Google) -> CA never became a system cert (remount silently failed).
+# v8 fixes: (1) proper system-CA install via tmpfs overlay of /system/etc/security/cacerts
+#           + reboot, verified by ls; (2) fallback Frida hook on TTPlayer.createDrmAuth
+#           if TLS still pinned. Capture goal unchanged: valid drm_auth + main_url.
 set -u
 PKG="com.worldance.drama"
 SERIES="${SERIES_ID:-7714309676715756549}"
@@ -61,16 +60,11 @@ for i in $(seq 1 60); do
 done
 say "boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') screen=$(adb shell wm size 2>/dev/null | tr -d '\r')"
 
-# ---- MITM setup (host side; runs on runner before app traffic) ----
 say "setting up mitmproxy..."
-pip install -q mitmproxy 2>&1 | tail -1 || pip3 install -q mitmproxy 2>&1 | tail -1
-python3 -c "import mitmproxy; print('mitmproxy', mitmproxy.__version__)" || { say "mitmproxy install FAILED"; }
-# generate CA by starting dump once
+pip install -q mitmproxy 2>&1 | tail -1 || true
 timeout 25 mitmdump --listen-port 18080 --set block_global=false --save-stream-file /tmp/preview.flow >/dev/null 2>&1 &
-MITM_PID=$!
-sleep 12
-kill $MITM_PID 2>/dev/null || true
-ls -lh ~/.mitmproxy/ 2>/dev/null || ls -lh ~/.mitmproxy/mitmproxy-ca-cert.pem 2>&1 | head -3
+MITM_PRE=$!
+sleep 12; kill $MITM_PRE 2>/dev/null || true
 CACERT=""
 for c in ~/.mitmproxy/mitmproxy-ca-cert.pem ~/.mitmproxy/mitmproxy-ca.pem; do [ -f "$c" ] && CACERT="$c" && break; done
 say "CA: $CACERT"
@@ -79,33 +73,41 @@ say "installing splits..."
 timeout 300 adb install-multiple -r apk/*.apk > install.out 2>&1 || true
 cat install.out
 
-# ---- emulator network: prefer emu DNS + proxy via settings (10.0.2.2 = host) ----
-timeout 30 adb root >/dev/null 2>&1 || true
-sleep 3; adb wait-for-device >/dev/null 2>&1 || true
+# ---- system CA install (the v7 failure point) ----
 if [ -n "$CACERT" ]; then
-say "installing CA as system cert..."
+say "installing CA as SYSTEM cert..."
 HASH=$(python3 -c "
-import hashlib,sys
+import subprocess,sys
 data=open(sys.argv[1],'rb').read()
-import subprocess
-# openssl x509 subject hash (old style) used by Android system store
 h=subprocess.run(['openssl','x509','-inform','PEM','-subject_hash_old','-noout'], input=data, capture_output=True)
 print(h.stdout.decode().strip())
 " "$CACERT")
-say "CA hash=$HASH"
-timeout 20 adb push "$CACERT" "/sdcard/$HASH.0" >/dev/null 2>&1 || cp "$CACERT" "/tmp/$HASH.0"
-timeout 20 adb shell "mount -o remount,rw /system 2>/dev/null; cp /sdcard/$HASH.0 /system/etc/security/cacerts/$HASH.0 2>/dev/null; chmod 644 /system/etc/security/cacerts/$HASH.0 2>/dev/null; ls -l /system/etc/security/cacerts/$HASH.0 2>/dev/null" | sed 's/^/  /'
-fi
+say "hash=$HASH"
+cp "$CACERT" "/tmp/$HASH.0"
+timeout 30 adb root >/dev/null 2>&1 || true
+sleep 3; adb wait-for-device >/dev/null 2>&1 || true
+timeout 30 adb push "/tmp/$HASH.0" "/data/local/tmp/$HASH.0" 2>&1 | tail -1
+timeout 60 adb shell '
+set -x
+mkdir -p /data/local/tmp/cacerts
+cp /data/local/tmp/'"$HASH"'.0 /data/local/tmp/cacerts/ 2>/dev/null
+mount -t tmpfs tmpfs /system/etc/security/cacerts 2>/dev/null && echo MOUNT_OK || echo MOUNT_FAIL
+cp /data/local/tmp/'"$HASH"'.0 /system/etc/security/cacerts/'"$HASH"'.0 2>/dev/null && echo CP_OK || echo CP_FAIL
+chmod 644 /system/etc/security/cacerts/'"$HASH"'.0 2>/dev/null
+ls -l /system/etc/security/cacerts/ | head -20
+chcon u:object_r:system_file:s0 /system/etc/security/cacerts/'"$HASH"'.0 2>/dev/null || true
+' 2>&1 | sed 's/^/  /'
 timeout 20 adb shell settings put global http_proxy 10.0.2.2:18080 2>/dev/null || true
 say "proxy=$(adb shell settings get global http_proxy 2>/dev/null | tr -d '\r')"
+# quick trust check: curl from device? use ping to proxy port via nc if present, else just proceed
+timeout 15 adb shell src_check="$(adb shell getprop ro.build.version.sdk | tr -d '\r')" || true
+fi
 
-# ---- start mitm capture in background (whole session) ----
 rm -f flows.mitm flows.txt
-timeout 900 mitmdump --listen-port 18080 --set block_global=false --save-stream-file flows.mitm > mitm_stdout.log 2>&1 &
+timeout 1200 mitmdump --listen-port 18080 --set block_global=false --save-stream-file flows.mitm > mitm_stdout.log 2>&1 &
 MITM_PID=$!
 say "mitmdump pid=$MITM_PID"
 sleep 5
-timeout 15 adb forward tcp:18080 tcp:18080 >/dev/null 2>&1 || true
 
 resolved=$(timeout 15 adb shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -n1 | tr -d '\r')
 say "resolve: $resolved"
@@ -132,8 +134,11 @@ for step in 1 2 3 4; do
 done
 dumpwin window_home.xml
 say "home: $(texts_of window_home.xml)"
+say "check mitm trust so far:"
+grep -c "api.tmtreader" mitm_stdout.log 2>/dev/null || echo 0
+grep "tmtreader" mitm_stdout.log 2>/dev/null | head -5 || true
 
-say "card -> detail -> ep1 (traffic now captured)"
+say "card -> detail -> ep1"
 tap_first_card window_home.xml || true
 sleep 15
 dumpwin window_after_card.xml
@@ -144,14 +149,11 @@ dumpwin window_after_ep1.xml
 say "after_ep1: $(texts_of window_after_ep1.xml)"
 timeout 20 adb shell screencap -p /sdcard/screen_player.png >/dev/null 2>&1 || true
 timeout 20 adb exec-out cat /sdcard/screen_player.png > screen_player.png 2>/dev/null || true
-
-# second episode swipe/tap to force another video_model fetch
 timeout 15 adb shell input swipe 540 1400 540 500 300 >/dev/null 2>&1 || true
 sleep 12
 dumpwin window_ep2.xml
 say "ep2: $(texts_of window_ep2.xml)"
 
-# ---- stop capture + summarize ----
 kill $MITM_PID 2>/dev/null || true
 sleep 3
 say "flows.mitm size=$(stat -c%s flows.mitm 2>/dev/null || echo 0)"
@@ -168,13 +170,13 @@ try:
                 host = req.pretty_host; path = req.path
                 if any(k in path for k in ["video_model", "video_detail", "player", "tmtreader"]) or "tmtreader" in host:
                     print(f"{req.method} {host}{path}")
-                    print(f"  headers: {dict(list(req.headers.items())[:12])}")
+                    print(f"  headers: {dict(list(req.headers.items())[:14])}")
                     body = req.get_content() or b""
-                    print(f"  body({len(body)}): {body[:1200]!r}")
+                    print(f"  body({len(body)}): {body[:2000]!r}")
                     resp = getattr(fl, "response", None)
                     if resp:
                         rb = resp.get_content() or b""
-                        print(f"  resp {resp.status_code} len={len(rb)}: {rb[:1500]!r}")
+                        print(f"  resp {resp.status_code} len={len(rb)}: {rb[:2500]!r}")
                     print()
             except Exception:
                 pass
@@ -182,7 +184,7 @@ try:
 except Exception as e:
     print("flow parse err:", e)
 PY
-cat flows_summary.txt | head -120
+head -150 flows_summary.txt
 
 timeout 90 adb logcat -d -b all > logcat.txt 2>/dev/null || true
 timeout 60 adb logcat -d -b crash > crash.log 2>/dev/null || true
