@@ -78,7 +78,7 @@ timeout 30 adb shell "chmod 755 /data/local/tmp/frida-server; ls -l /data/local/
 timeout 20 adb shell "pkill frida-server; sleep 1; nohup /data/local/tmp/frida-server >/dev/null 2>&1 & echo started" | sed 's/^/  /'
 sleep 5
 timeout 20 adb shell "ps -A | grep frida" | sed 's/^/  /' || true
-pip install -q frida-tools 2>&1 | tail -1 || true
+pip install -q "frida-tools==$FRIDA_VER" 2>&1 | tail -1 || pip install -q frida-tools 2>&1 | tail -1
 timeout 30 frida-ps -U 2>&1 | head -15 || true
 
 resolved=$(timeout 15 adb shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -n1 | tr -d '\r')
@@ -92,7 +92,7 @@ say "pid before frida=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
 # ---- attach frida ----
 say "attaching frida..."
 rm -f frida.log
-timeout 600 frida -U -n "$PKG" -l ci/frida/melolo_hook.js --no-pause > frida.log 2>&1 &
+timeout 600 frida -U -n "$PKG" -l ci/frida/melolo_hook.js > frida.log 2>&1 &
 FRIDA_PID=$!
 sleep 12
 say "frida log head:"
