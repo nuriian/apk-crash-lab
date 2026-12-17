@@ -1,13 +1,13 @@
 #!/bin/bash
-# Melolo streaming capture probe v4 (from android-emulator-ci/scripts/probe.sh).
-# v3 finding: after age gate, opening SeriesDetailActivity lands on gender onboarding
-# ("What's your gender?" Male/Female/Submit/Skip). v4: generic onboarding loop —
-# repeatedly tap known dismiss controls (Skip / Continue / Submit-with-selection)
-# until no onboarding text remains, THEN open detail + play.
+# Melolo streaming capture probe v5 (from android-emulator-ci/scripts/probe.sh).
+# v4 finding: SeriesDetailActivity/ShortSeriesActivity are not exported (Permission Denial).
+# v5: drive UI only — pass onboarding (age+gender Skip), tap a drama card on Discover,
+# then tap episode/play. Also try in-app Search tab typing the series title.
 set -u
 PKG="com.worldance.drama"
 SERIES="${SERIES_ID:-7714309676715756549}"
 VID="${VID:-7716974519092530181}"
+TITLE="${TITLE:-Love Too Loud to Hide}"
 say() { echo "[melolo] $(date +%H:%M:%S) $*"; }
 
 dumpwin() { timeout 20 adb shell uiautomator dump /sdcard/win.xml >/dev/null 2>&1 || true; timeout 20 adb exec-out cat /sdcard/win.xml > "$1" 2>/dev/null || true; }
@@ -30,6 +30,25 @@ print(f"  tap {want!r} -> {cx},{cy}")
 subprocess.run(["adb","shell","input","tap",str(cx),str(cy)], timeout=20)
 PY
 }
+tap_first_card() {
+  # tap first drama title text node (long text ending with eps. nearby) — use first long clickable text
+  python3 - "$1" <<'PY' || return 1
+import re, subprocess, sys
+t = open(sys.argv[1], errors="replace").read()
+best = None
+for m in re.finditer(r'text="([^"]{12,})"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t):
+    txt = m.group(1)
+    if any(k in txt for k in ["eps.", "Search", "Discover", "Shorts", "My List"]):
+        continue
+    x1,y1,x2,y2 = map(int, m.groups()[1:])
+    best = (txt, (x1+x2)//2, (y1+y2)//2)
+    break
+if not best:
+    print("  no card candidate"); sys.exit(1)
+print(f"  card {best[0]!r} -> {best[1]},{best[2]}")
+subprocess.run(["adb","shell","input","tap",str(best[1]),str(best[2])], timeout=20)
+PY
+}
 
 say "waiting for boot..."
 adb wait-for-device
@@ -38,7 +57,7 @@ for i in $(seq 1 60); do
   [ "$b" = "1" ] && break
   sleep 5
 done
-say "boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') abi=$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r') screen=$(adb shell wm size 2>/dev/null | tr -d '\r')"
+say "boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') screen=$(adb shell wm size 2>/dev/null | tr -d '\r')"
 
 say "installing splits..."
 timeout 300 adb install-multiple -r apk/*.apk > install.out 2>&1 || true
@@ -51,73 +70,68 @@ timeout 30 adb shell am start -n "$resolved" 2>&1 | sed 's/^/    /' || echo "(am
 sleep 12
 timeout 15 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 
-# ---- generic onboarding loop (age -> gender -> ... until stable main UI) ----
-for step in 1 2 3 4 5 6; do
+# onboarding: age -> gender(Skip works in v4 when tapped after Male attempt loop; here: Male then Submit, else Skip)
+for step in 1 2 3 4; do
   dumpwin "win_step$step.xml"
-  say "step$step texts: $(texts_of "win_step$step.xml")"
-  moved=0
-  for want in "18 - 24" "Male" "Female" "Continue" "Submit" "Skip" "Get started" "Start" "OK" "Got it"; do
-    if grep -q "text=\"$want\"" "win_step$step.xml" 2>/dev/null; then
-      # gender needs a selection before Submit enables; tap selection first, Submit in next pass
-      tap_text_in "win_step$step.xml" "$want" && moved=1
-      sleep 2
-      # age flow: Continue right after age pick in same pass
-      if [ "$want" = "18 - 24" ]; then tap_text_in "win_step$step.xml" "Continue" && moved=1; sleep 2; fi
-      break
-    fi
-  done
-  sleep 6
-  dumpwin "win_step${step}b.xml"
-  say "step$step after texts: $(texts_of "win_step${step}b.xml")"
-  if grep -q "Select Your Age" "win_step${step}b.xml" 2>/dev/null; then continue; fi
-  if grep -q "gender" "win_step${step}b.xml" 2>/dev/null; then continue; fi
-  # stable when Discover/Search/Shorts tabs visible and no onboarding headers
-  if grep -q "Discover" "win_step${step}b.xml" 2>/dev/null && [ "$moved" = "0" ]; then break; fi
-  if [ "$moved" = "0" ]; then break; fi
-done
-
-say "onboarding done; top=$(adb shell dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity | tr -d '\r')"
-
-# ---- open drama detail activity directly ----
-say "opening SeriesDetailActivity series_id=$SERIES"
-timeout 30 adb shell am start -n "$PKG/com.worldance.novel.feature.series.detail.SeriesDetailActivity" --es series_id "$SERIES" 2>&1 | sed 's/^/    /' || true
-sleep 15
-dumpwin window_detail.xml
-say "detail texts: $(texts_of window_detail.xml)"
-say "top=$(adb shell dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity | tr -d '\r')"
-timeout 20 adb shell screencap -p /sdcard/screen_detail.png >/dev/null 2>&1 || true
-timeout 20 adb exec-out cat /sdcard/screen_detail.png > screen_detail.png 2>/dev/null || true
-
-# if another onboarding sheet appears over detail, dismiss generically once more
-for step in 1 2 3; do
-  dumpwin "win_detail_step$step.xml"
-  if grep -qiE "gender|Select Your Age|Skip|Continue" "win_detail_step$step.xml" 2>/dev/null; then
-    for want in "Skip" "Continue" "Female" "Male" "Submit"; do
-      tap_text_in "win_detail_step$step.xml" "$want" && break
-    done
-    sleep 6
-  else
-    break
+  say "step$step: $(texts_of "win_step$step.xml")"
+  if grep -q "18 - 24" "win_step$step.xml" 2>/dev/null; then
+    tap_text_in "win_step$step.xml" "18 - 24"; sleep 2; tap_text_in "win_step$step.xml" "Continue"; sleep 6; continue
   fi
+  if grep -q "gender" "win_step$step.xml" 2>/dev/null; then
+    # try Skip first; if still there next loop, Male+Submit
+    if tap_text_in "win_step$step.xml" "Skip"; then sleep 6; dumpwin "win_step${step}b.xml"
+      if grep -q "gender" "win_step${step}b.xml" 2>/dev/null; then
+        tap_text_in "win_step${step}b.xml" "Male"; sleep 2; tap_text_in "win_step${step}b.xml" "Submit"; sleep 6
+      fi
+    fi
+    continue
+  fi
+  break
 done
-dumpwin window_detail2.xml
-say "detail2 texts: $(texts_of window_detail2.xml)"
+dumpwin window_home.xml
+say "home: $(texts_of window_home.xml)"
+say "top=$(adb shell dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity | tr -d '\r')"
 
-# tap play/episode area
+# Path A: tap first drama card on Discover -> detail/player should auto-fetch video_model
+say "Path A: tap first drama card"
+tap_first_card window_home.xml || true
+sleep 15
+dumpwin window_after_card.xml
+say "after_card: $(texts_of window_after_card.xml)"
+timeout 20 adb shell screencap -p /sdcard/screen_card.png >/dev/null 2>&1 || true
+timeout 20 adb exec-out cat /sdcard/screen_card.png > screen_card.png 2>/dev/null || true
+# in detail, tap episode/play (center-lower), wait
 for n in 1 2; do
-  timeout 15 adb shell input tap 540 1100 >/dev/null 2>&1 || true
-  sleep 12
-  dumpwin "window_play$n.xml"
-  say "play$n texts: $(texts_of "window_play$n.xml")"
-  timeout 20 adb shell screencap -p "/sdcard/screen_play$n.png" >/dev/null 2>&1 || true
-  timeout 20 adb exec-out cat "/sdcard/screen_play$n.png" > "screen_play$n.png" 2>/dev/null || true
+  timeout 15 adb shell input tap 160 400 >/dev/null 2>&1 || true
+  sleep 10
+  dumpwin "window_cardplay$n.xml"
+  say "cardplay$n: $(texts_of "window_cardplay$n.xml")"
 done
 
-say "fallback: ShortSeriesActivity"
-timeout 30 adb shell am start -n "$PKG/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity" --es series_id "$SERIES" --es vid "$VID" 2>&1 | head -5 || true
-sleep 14
-dumpwin window_fallback.xml
-say "fallback texts: $(texts_of window_fallback.xml)"
+# Path B: Search tab -> type title -> tap result
+say "Path B: search tab"
+dumpwin window_pre_search.xml
+tap_text_in window_pre_search.xml "Search" || true
+sleep 6
+dumpwin window_search.xml
+say "search: $(texts_of window_search.xml)"
+# tap search box (first editable / top area) then type
+timeout 15 adb shell input tap 160 120 >/dev/null 2>&1 || true
+sleep 2
+timeout 20 adb shell input text "$TITLE" >/dev/null 2>&1 || true
+sleep 2
+timeout 15 adb shell input keyevent 66 >/dev/null 2>&1 || true
+sleep 10
+dumpwin window_search_results.xml
+say "results: $(texts_of window_search_results.xml)"
+tap_first_card window_search_results.xml || true
+sleep 15
+dumpwin window_search_detail.xml
+say "search_detail: $(texts_of window_search_detail.xml)"
+timeout 15 adb shell input tap 160 400 >/dev/null 2>&1 || true
+sleep 10
+dumpwin window_search_play.xml
+say "search_play: $(texts_of window_search_play.xml)"
 
 # ---- capture ----
 timeout 90 adb logcat -d -b all > logcat.txt 2>/dev/null || true
