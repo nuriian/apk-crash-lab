@@ -23,7 +23,7 @@ on:
         required: false
         default: ""
       wire_mode:
-        description: "1 = wire-header probe (Cronet addHeader) instead of model hook"
+        description: "0=model hook, 1=wire headers, 2=oracle (self-call arbitrary vid)"
         required: false
         default: "0"
 
