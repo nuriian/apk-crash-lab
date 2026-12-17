@@ -14,7 +14,7 @@ except Exception as e:
 print(f"[driver] frida client {frida.__version__}", flush=True)
 PKG = sys.argv[1] if len(sys.argv) > 1 else "com.worldance.drama"
 SCRIPT = "ci/frida/melolo_spade.js"
-WINDOW = int(sys.argv[2]) if len(sys.argv) > 2 else 240
+WINDOW = int(sys.argv[2]) if len(sys.argv) > 2 else 420
 
 def on_message(message, data):
     t = message.get("type")
