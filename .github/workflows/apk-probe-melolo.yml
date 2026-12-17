@@ -61,16 +61,7 @@ jobs:
           path: |
             crash.log
             logcat.txt
-            early.log
-            window_age1.xml
-            window_age2.xml
-            window_after_age1.xml
-            window_after_age2.xml
-            window_detail.xml
-            window_play1.xml
-            window_play2.xml
-            window_fallback.xml
-            screen_detail.png
-            screen_play1.png
-            screen_play2.png
+            win_step*.xml
+            window_*.xml
+            screen_*.png
           if-no-files-found: ignore
