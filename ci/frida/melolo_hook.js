@@ -1,9 +1,102 @@
-// Melolo Frida hooks: capture drm_auth (native) + video_model request/response.
-// Hooks aur:
+// Melolo Frida hooks v2: capture drm_auth (native) + video_model request/response.
+// v1 finding: prefetch uses mGetVideoModel with drmAuth=null and SUCCEEDS (video plays),
+//             but response consumer crashed via registerClass ("replace" TypeError).
+// v2: response capture via Observable.subscribe(Consumer) with a Proxy-based consumer
+//     registered ONCE with a fixed tag via a global; also dump via reflection-safe toString.
+//     Also hook TTVideoEngine.createDrmAuth + TTPlayer.createDrmAuth, and log every
+//     GetVideoModelRequest including the post-onboarding single getVideoModel call.
 Java.perform(function () {
   function log(s) { console.log("[FRIDA] " + s); }
 
-  // 1) TTPlayer.createDrmAuth(Context) -> Map {drmKekPublicKey,timestampMs,nonce,sign}
+  // ---- shared response dumper (reflection-safe: works for both single + multi shapes) ----
+  function dumpResp(tag, resp) {
+    try {
+      var clsName = resp.getClass().getName();
+      log(tag + " respClass=" + clsName);
+      // try common fields without assuming types
+      function fv(obj, name) {
+        try { var f = obj.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(obj); }
+        catch (e) { return "<?>"; }
+      }
+      log(tag + " code=" + fv(resp, "code") + " message=" + fv(resp, "message") + " debugInfo=" + fv(resp, "debugInfo"));
+      var d = fv(resp, "data");
+      log(tag + " data=" + d);
+      if (d && d !== "<?>" && d !== null) {
+        log(tag + " data.mainUrl=" + fv(d, "mainUrl"));
+        log(tag + " data.backupUrl=" + fv(d, "backupUrl"));
+        log(tag + " data.playAuthToken=" + fv(d, "playAuthToken"));
+        log(tag + " data.videoModel=" + fv(d, "videoModel"));
+        log(tag + " data.expireTime=" + fv(d, "expireTime") + " isTrial=" + fv(d, "isTrialVideo"));
+        log(tag + " data.size=" + fv(d, "videoWidth") + "x" + fv(d, "videoHeight"));
+        // if data is a Map (multi), iterate entries
+        try {
+          var it = d.entrySet().iterator();
+          while (it.hasNext()) {
+            var e = it.next();
+            var v = e.getValue();
+            log(tag + " dataMap[" + e.getKey() + "]=" + v);
+            if (v) {
+              log(tag + "  .mainUrl=" + fv(v, "mainUrl"));
+              log(tag + "  .backupUrl=" + fv(v, "backupUrl"));
+              log(tag + "  .playAuthToken=" + fv(v, "playAuthToken"));
+              log(tag + "  .videoModel=" + fv(v, "videoModel"));
+            }
+          }
+        } catch (e) {}
+        // if data is a List, iterate items
+        try {
+          var sz = d.size();
+          for (var i = 0; i < sz; i++) {
+            var v2 = d.get(i);
+            log(tag + " dataList[" + i + "]=" + v2);
+            if (v2) {
+              log(tag + "  .mainUrl=" + fv(v2, "mainUrl"));
+              log(tag + "  .videoModel=" + fv(v2, "videoModel"));
+            }
+          }
+        } catch (e) {}
+      }
+      // dump all declared fields generically (covers MGet shapes)
+      var fields = resp.getClass().getDeclaredFields();
+      for (var j = 0; j < fields.length; j++) {
+        try {
+          fields[j].setAccessible(true);
+          var val = fields[j].get(resp);
+          log(tag + " field." + fields[j].getName() + "=" + (val === null ? "null" : "" + val).slice(0, 600));
+        } catch (e) {}
+      }
+    } catch (e) { log(tag + " dumpResp err: " + e); }
+  }
+
+  // ---- response tap: subscribe with a registered Consumer (registered once, tag via global) ----
+  var _curTag = "";
+  try {
+    if (!Java.getClassFactory) throw new Error("no class factory");
+  } catch (e) {}
+  var DumpConsumer = null;
+  try {
+    DumpConsumer = Java.registerClass({
+      name: "com.frida.DumpConsumer2",
+      implements: ["io.reactivex.functions.Consumer"],
+      methods: {
+        accept: function (o) { dumpResp(_curTag, o); }
+      }
+    });
+    log("registered DumpConsumer2");
+  } catch (e) { log("registerClass fail: " + e); }
+
+  function tapObs(obs, tag) {
+    if (!DumpConsumer) { log(tag + " no consumer class"); return; }
+    try {
+      _curTag = tag;
+      var cons = DumpConsumer.$new();
+      // subscribe(Consumer) without disposing: fire-and-forget tap; return value ignored by caller path
+      obs.subscribe(cons);
+      log(tag + " subscribe tap attached");
+    } catch (e) { log(tag + " tapObs err: " + e); }
+  }
+
+  // 1) TTPlayer.createDrmAuth(Context) -> Map
   try {
     var TTPlayer = Java.use("com.ss.ttm.player.TTPlayer");
     TTPlayer.createDrmAuth.overload("android.content.Context").implementation = function (ctx) {
@@ -12,10 +105,7 @@ Java.perform(function () {
         log("TTPlayer.createDrmAuth -> " + r);
         if (r) {
           var it = r.entrySet().iterator();
-          while (it.hasNext()) {
-            var e = it.next();
-            log("  DRM " + e.getKey() + " = " + e.getValue());
-          }
+          while (it.hasNext()) { var e = it.next(); log("  DRM " + e.getKey() + " = " + e.getValue()); }
         }
       } catch (e) { log("drm dump err: " + e); }
       return r;
@@ -23,7 +113,7 @@ Java.perform(function () {
     log("hooked TTPlayer.createDrmAuth");
   } catch (e) { log("TTPlayer hook fail: " + e); }
 
-  // 2) TTVideoEngine.createDrmAuth() -> DrmAuth object (getters)
+  // 2) TTVideoEngine.createDrmAuth() -> DrmAuth
   try {
     var TTV = Java.use("com.ss.ttvideoengine.TTVideoEngine");
     TTV.createDrmAuth.overload().implementation = function () {
@@ -42,8 +132,7 @@ Java.perform(function () {
     log("hooked TTVideoEngine.createDrmAuth");
   } catch (e) { log("TTVideoEngine hook fail: " + e); }
 
-  // 3) PlayerApiService: getVideoModelRxJava (o00o8) + mGetVideoModelRxJava (OO8oo)
-  //    Request fields are public; dump via reflection-free field access.
+  // 3) PlayerApiService both entry points
   function dumpReq(tag, req) {
     try {
       log(tag + " videoId=" + req.videoId.value);
@@ -62,9 +151,17 @@ Java.perform(function () {
         try { log(tag + " bizParam.callerScene=" + bp.callerScene.value); } catch (e) {}
         try { log(tag + " bizParam.useOsPlayer=" + bp.useOsPlayer.value); } catch (e) {}
         try { log(tag + " bizParam.deviceLevel=" + bp.deviceLevel.value); } catch (e) {}
+        try { log(tag + " bizParam.source=" + bp.source.value); } catch (e) {}
       }
       var mv = req.mixedVideoIdMap.value;
-      if (mv) { try { log(tag + " mixedVideoIdMap=" + mv.toString()); } catch (e) {} }
+      if (mv) {
+        try {
+          var it2 = mv.entrySet().iterator();
+          while (it2.hasNext()) { var e2 = it2.next(); log(tag + " mixed[" + e2.getKey() + "]=" + e2.getValue()); }
+        } catch (e) { try { log(tag + " mixedVideoIdMap=" + mv.toString()); } catch (e2) {} }
+      }
+      var nc = req.novelCommonParam.value;
+      if (nc) { try { log(tag + " novelCommonParam.userAgent=" + nc.userAgent.value); } catch (e) {} }
     } catch (e) { log(tag + " dumpReq err: " + e); }
   }
   try {
@@ -72,61 +169,15 @@ Java.perform(function () {
     Svc.o00o8.overload("seriessdk.com.dragon.read.saas.rpc.model.GetVideoModelRequest").implementation = function (req) {
       dumpReq("[VM-REQ getVideoModel]", req);
       var r = this.o00o8(req);
-      hookObs(r, "[VM-RESP getVideoModel]");
+      tapObs(r, "[VM-RESP getVideoModel]");
       return r;
     };
     Svc.OO8oo.overload("seriessdk.com.dragon.read.saas.rpc.model.GetVideoModelRequest").implementation = function (req) {
       dumpReq("[VM-REQ mGetVideoModel]", req);
       var r = this.OO8oo(req);
-      hookObs(r, "[VM-RESP mGetVideoModel]");
+      tapObs(r, "[VM-RESP mGetVideoModel]");
       return r;
     };
-    log("hooked PlayerApiService");
+    log("hooked PlayerApiService (v2)");
   } catch (e) { log("PlayerApiService hook fail: " + e); }
-
-  function hookObs(obs, tag) {
-    // Generic subscribe tap via doOnNext if available (io.reactivex.Observable has doOnNext(Function))
-    try {
-      var Consumer = Java.use("io.reactivex.functions.Consumer");
-      var c = Consumer.$new();
-      // Can't easily impl interface in Frida without class; use Java.registerClass instead below.
-    } catch (e) {}
-    // Register a consumer class once
-    try {
-      if (!hookObs._cls) {
-        var cls = Java.registerClass({
-          name: "com.frida.DumpConsumer",
-          implements: ["io.reactivex.functions.Consumer"],
-          methods: {
-            accept: function (o) { dumpResp(tag, o); }
-          }
-        });
-        hookObs._cls = cls;
-      }
-      var cons = hookObs._cls.$new();
-      obs.doOnNext(cons);
-      log(tag + " doOnNext attached");
-    } catch (e) { log(tag + " hookObs err: " + e); }
-  }
-  function dumpResp(tag, resp) {
-    try {
-      log(tag + " code=" + resp.code.value + " msg=" + resp.message.value + " debugInfo=" + resp.debugInfo.value);
-      var d = resp.data.value;
-      if (d) {
-        log(tag + " mainUrl=" + d.mainUrl.value);
-        log(tag + " backupUrl=" + d.backupUrl.value);
-        log(tag + " playAuthToken=" + d.playAuthToken.value);
-        log(tag + " videoModel=" + d.videoModel.value);
-        log(tag + " expireTime=" + d.expireTime.value + " isTrial=" + d.isTrialVideo.value);
-        log(tag + " size=" + d.videoWidth.value + "x" + d.videoHeight.value);
-      } else { log(tag + " data=null"); }
-      // MGet response may hold a map/list instead of single data
-      try {
-        var f = resp.getClass().getDeclaredFields();
-        for (var i = 0; i < f.length; i++) {
-          log(tag + " field " + f[i].getName() + " = " + f[i].get(resp));
-        }
-      } catch (e) {}
-    } catch (e) { log(tag + " dumpResp err: " + e); }
-  }
 });
