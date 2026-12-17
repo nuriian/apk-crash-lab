@@ -34,17 +34,29 @@ try:
 except Exception as e:
     print(f"[driver] enumerate FAILED: {e}", flush=True)
 
-pid = device.spawn([PKG])
-print(f"[driver] spawned pid={pid}", flush=True)
-session = device.attach(pid)
-print(f"[driver] attached", flush=True)
-
-src = open(SCRIPT).read()
-script = session.create_script(src)
-script.on("message", on_message)
-script.load()
-print("[driver] script loaded, resuming", flush=True)
-device.resume(pid)
+pid = None
+for p in device.enumerate_processes():
+    if PKG in (p.name or ""):
+        pid = p.pid
+        break
+if pid is None:
+    print("[driver] app not running yet; spawning", flush=True)
+    pid = device.spawn([PKG])
+    session = device.attach(pid)
+    src = open(SCRIPT).read()
+    script = session.create_script(src)
+    script.on("message", on_message)
+    script.load()
+    print("[driver] script loaded (spawn), resuming", flush=True)
+    device.resume(pid)
+else:
+    print(f"[driver] attaching to running pid={pid}", flush=True)
+    session = device.attach(pid)
+    src = open(SCRIPT).read()
+    script = session.create_script(src)
+    script.on("message", on_message)
+    script.load()
+    print("[driver] script loaded (attach)", flush=True)
 
 # stay alive until killed by probe (SIGTERM)
 try:
