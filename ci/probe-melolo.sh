@@ -1,9 +1,11 @@
 #!/bin/bash
-# Melolo streaming capture probe v6 (from android-emulator-ci/scripts/probe.sh).
-# v5 finding: tap card -> SeriesDetailActivity opened; search path reached Ep.1 player.
-# BUT app RPC bodies are never logged (logcat has no video_model/drm lines).
-# v6: after playback starts, pull the app's on-device DB (t_serial_video_model caches
-# vid/main_url/backup_url/video_model for every played episode) via adb root.
+# Melolo streaming capture probe v7 (from android-emulator-ci/scripts/probe.sh).
+# v6 finding: video DOES play on emulator (HEVC/MediaCodec active) but stream URLs are
+# not persisted in any SQLite DB (t_series_video_model etc. all 0 rows) — in-memory only.
+# v7: MITM the app's own traffic. Install mitmproxy CA as system cert (adb root),
+# point emulator proxy at it, drive to Ep.1 player, dump captured flows.
+# App uses TTNet (Cronet-based) which may pin certs; if pinning blocks, flows will show
+# TLS failures — still informative (then fallback = frida hook on _createDrmAuth).
 set -u
 PKG="com.worldance.drama"
 SERIES="${SERIES_ID:-7714309676715756549}"
@@ -49,18 +51,6 @@ print(f"  card {best[0]!r} -> {best[1]},{best[2]}")
 subprocess.run(["adb","shell","input","tap",str(best[1]),str(best[2])], timeout=20)
 PY
 }
-pull_dbs() {
-  local tag="$1"
-  say "pull_dbs $tag (adb root)"
-  timeout 30 adb root >/dev/null 2>&1 || true
-  sleep 3; adb wait-for-device >/dev/null 2>&1 || true
-  timeout 20 adb shell "id" 2>/dev/null | tr -d '\r' | sed 's/^/  id: /'
-  timeout 30 adb shell "find /data/data/$PKG -maxdepth 3 \( -name '*.db' -o -name '*.db-*' -o -name '*.sqlite*' \) -exec ls -l {} +" 2>/dev/null | sed 's/^/  /' || true
-  mkdir -p "dbs_$tag"
-  timeout 30 adb shell "cp -r /data/data/$PKG/databases /sdcard/melolo_dbs_$tag 2>/dev/null; ls -la /sdcard/melolo_dbs_$tag 2>/dev/null" | sed 's/^/  /' || true
-  timeout 60 adb pull "/sdcard/melolo_dbs_$tag" "dbs_$tag" >/dev/null 2>&1 || true
-  find "dbs_$tag" -type f -exec ls -lh {} + 2>/dev/null | sed 's/^/  /' || echo "  (no db files pulled)"
-}
 
 say "waiting for boot..."
 adb wait-for-device
@@ -71,9 +61,51 @@ for i in $(seq 1 60); do
 done
 say "boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') screen=$(adb shell wm size 2>/dev/null | tr -d '\r')"
 
+# ---- MITM setup (host side; runs on runner before app traffic) ----
+say "setting up mitmproxy..."
+pip install -q mitmproxy 2>&1 | tail -1 || pip3 install -q mitmproxy 2>&1 | tail -1
+python3 -c "import mitmproxy; print('mitmproxy', mitmproxy.__version__)" || { say "mitmproxy install FAILED"; }
+# generate CA by starting dump once
+timeout 25 mitmdump --listen-port 18080 --set block_global=false --save-stream-file /tmp/preview.flow >/dev/null 2>&1 &
+MITM_PID=$!
+sleep 12
+kill $MITM_PID 2>/dev/null || true
+ls -lh ~/.mitmproxy/ 2>/dev/null || ls -lh ~/.mitmproxy/mitmproxy-ca-cert.pem 2>&1 | head -3
+CACERT=""
+for c in ~/.mitmproxy/mitmproxy-ca-cert.pem ~/.mitmproxy/mitmproxy-ca.pem; do [ -f "$c" ] && CACERT="$c" && break; done
+say "CA: $CACERT"
+
 say "installing splits..."
 timeout 300 adb install-multiple -r apk/*.apk > install.out 2>&1 || true
 cat install.out
+
+# ---- emulator network: prefer emu DNS + proxy via settings (10.0.2.2 = host) ----
+timeout 30 adb root >/dev/null 2>&1 || true
+sleep 3; adb wait-for-device >/dev/null 2>&1 || true
+if [ -n "$CACERT" ]; then
+say "installing CA as system cert..."
+HASH=$(python3 -c "
+import hashlib,sys
+data=open(sys.argv[1],'rb').read()
+import subprocess
+# openssl x509 subject hash (old style) used by Android system store
+h=subprocess.run(['openssl','x509','-inform','PEM','-subject_hash_old','-noout'], input=data, capture_output=True)
+print(h.stdout.decode().strip())
+" "$CACERT")
+say "CA hash=$HASH"
+timeout 20 adb push "$CACERT" "/sdcard/$HASH.0" >/dev/null 2>&1 || cp "$CACERT" "/tmp/$HASH.0"
+timeout 20 adb shell "mount -o remount,rw /system 2>/dev/null; cp /sdcard/$HASH.0 /system/etc/security/cacerts/$HASH.0 2>/dev/null; chmod 644 /system/etc/security/cacerts/$HASH.0 2>/dev/null; ls -l /system/etc/security/cacerts/$HASH.0 2>/dev/null" | sed 's/^/  /'
+fi
+timeout 20 adb shell settings put global http_proxy 10.0.2.2:18080 2>/dev/null || true
+say "proxy=$(adb shell settings get global http_proxy 2>/dev/null | tr -d '\r')"
+
+# ---- start mitm capture in background (whole session) ----
+rm -f flows.mitm flows.txt
+timeout 900 mitmdump --listen-port 18080 --set block_global=false --save-stream-file flows.mitm > mitm_stdout.log 2>&1 &
+MITM_PID=$!
+say "mitmdump pid=$MITM_PID"
+sleep 5
+timeout 15 adb forward tcp:18080 tcp:18080 >/dev/null 2>&1 || true
 
 resolved=$(timeout 15 adb shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -n1 | tr -d '\r')
 say "resolve: $resolved"
@@ -101,54 +133,59 @@ done
 dumpwin window_home.xml
 say "home: $(texts_of window_home.xml)"
 
-# Path A: tap first drama card -> detail -> tap episode "1" precisely -> player
-say "Path A: card -> detail -> episode 1"
+say "card -> detail -> ep1 (traffic now captured)"
 tap_first_card window_home.xml || true
 sleep 15
 dumpwin window_after_card.xml
 say "after_card: $(texts_of window_after_card.xml)"
 tap_text_in window_after_card.xml "1" || tap_text_in window_after_card.xml "Ep.1" || true
-sleep 15
+sleep 18
 dumpwin window_after_ep1.xml
 say "after_ep1: $(texts_of window_after_ep1.xml)"
 timeout 20 adb shell screencap -p /sdcard/screen_player.png >/dev/null 2>&1 || true
 timeout 20 adb exec-out cat /sdcard/screen_player.png > screen_player.png 2>/dev/null || true
-pull_dbs pathA
 
-# Path B: search -> first result -> episode (backup; v5 reached Ep.1 player here)
-say "Path B: search"
-timeout 15 adb shell input keyevent 4 >/dev/null 2>&1 || true
+# second episode swipe/tap to force another video_model fetch
+timeout 15 adb shell input swipe 540 1400 540 500 300 >/dev/null 2>&1 || true
+sleep 12
+dumpwin window_ep2.xml
+say "ep2: $(texts_of window_ep2.xml)"
+
+# ---- stop capture + summarize ----
+kill $MITM_PID 2>/dev/null || true
 sleep 3
-dumpwin window_pre_search.xml
-tap_text_in window_pre_search.xml "Search" || true
-sleep 6
-dumpwin window_search.xml
-say "search: $(texts_of window_search.xml)"
-timeout 15 adb shell input tap 160 120 >/dev/null 2>&1 || true
-sleep 2
-timeout 20 adb shell input text "$TITLE" >/dev/null 2>&1 || true
-sleep 2
-timeout 15 adb shell input keyevent 66 >/dev/null 2>&1 || true
-sleep 10
-dumpwin window_search_results.xml
-say "results: $(texts_of window_search_results.xml)"
-tap_first_card window_search_results.xml || true
-sleep 15
-dumpwin window_search_detail.xml
-say "search_detail: $(texts_of window_search_detail.xml)"
-tap_text_in window_search_detail.xml "1" || timeout 15 adb shell input tap 160 400 >/dev/null 2>&1 || true
-sleep 15
-dumpwin window_search_play.xml
-say "search_play: $(texts_of window_search_play.xml)"
-pull_dbs pathB
+say "flows.mitm size=$(stat -c%s flows.mitm 2>/dev/null || echo 0)"
+python3 - <<'PY' > flows_summary.txt 2>&1 || true
+try:
+    from mitmproxy import io as mio
+    n = 0
+    with open("flows.mitm", "rb") as f:
+        r = mio.FlowReader(f)
+        for fl in r.stream():
+            n += 1
+            try:
+                req = fl.request
+                host = req.pretty_host; path = req.path
+                if any(k in path for k in ["video_model", "video_detail", "player", "tmtreader"]) or "tmtreader" in host:
+                    print(f"{req.method} {host}{path}")
+                    print(f"  headers: {dict(list(req.headers.items())[:12])}")
+                    body = req.get_content() or b""
+                    print(f"  body({len(body)}): {body[:1200]!r}")
+                    resp = getattr(fl, "response", None)
+                    if resp:
+                        rb = resp.get_content() or b""
+                        print(f"  resp {resp.status_code} len={len(rb)}: {rb[:1500]!r}")
+                    print()
+            except Exception:
+                pass
+    print(f"TOTAL FLOWS: {n}")
+except Exception as e:
+    print("flow parse err:", e)
+PY
+cat flows_summary.txt | head -120
 
-# ---- capture ----
 timeout 90 adb logcat -d -b all > logcat.txt 2>/dev/null || true
 timeout 60 adb logcat -d -b crash > crash.log 2>/dev/null || true
-say "logcat lines=$(wc -l < logcat.txt 2>/dev/null || echo 0)"
-echo "================ matches ================"
-grep -iE "video_model|drm_auth|kekPublicKey|play_auth|main_url|300001|GetVideoModel" logcat.txt | head -40 || echo "(logcat tidak memuat body RPC — sesuai dugaan v5)"
-grep -q "FATAL EXCEPTION" crash.log && { echo "FATAL:"; grep -A40 "FATAL EXCEPTION" crash.log | head -60; } || echo "tanpa FATAL EXCEPTION"
-find dbs_pathA dbs_pathB -type f -exec ls -lh {} + 2>/dev/null || echo "NO DB FILES"
+grep -q "FATAL EXCEPTION" crash.log && echo "FATAL present" || echo "tanpa FATAL EXCEPTION"
 echo "DONE"
 exit 0
