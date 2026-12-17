@@ -66,9 +66,10 @@ jobs:
           path: |
             crash.log
             logcat.txt
+            flows.mitm
+            flows_summary.txt
+            mitm_stdout.log
             win_step*.xml
             window_*.xml
             screen_*.png
-            dbs_pathA/**
-            dbs_pathB/**
           if-no-files-found: ignore
