@@ -61,6 +61,15 @@ Java.perform(function () {
       log(tag + " code=" + fv(resp, "code") + " message=" + fv(resp, "message") + " debugInfo=" + fv(resp, "debugInfo"));
       var d = fv(resp, "data");
       log(tag + " data=" + d);
+      // data may be a Map<vid, SaaSVideoModelData> (MGet) — iterate entries FIRST
+      try {
+        var mit = d.entrySet().iterator();
+        while (mit.hasNext()) { var me = mit.next(); log(tag + " dataMap[" + me.getKey() + "]=" + me.getValue()); dumpModel(tag + " mapVal", me.getValue()); }
+      } catch (e) {}
+      try {
+        var sz = d.size();
+        for (var i = 0; i < sz; i++) { log(tag + " list[" + i + "]=" + d.get(i)); dumpModel(tag + " listVal", d.get(i)); }
+      } catch (e) {}
       dumpModel(tag + " data", d);
       try {
         var it = d.entrySet().iterator();
