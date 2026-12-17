@@ -22,6 +22,10 @@ on:
         description: "Nama asset zip berisi splits (cth: melolo-5.5.8.zip)"
         required: false
         default: ""
+      wire_mode:
+        description: "1 = wire-header probe (Cronet addHeader) instead of model hook"
+        required: false
+        default: "0"
 
 jobs:
   boot-and-crash:
@@ -47,6 +51,7 @@ jobs:
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
+          WIRE_MODE: ${{ inputs.wire_mode }}
           SERIES_ID: ${{ inputs.series_id }}
           VID: ${{ inputs.vid }}
           TITLE: ${{ inputs.title }}
