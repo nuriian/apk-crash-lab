@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Wire probe driver: spawn-gated attach to Melolo (proven pattern), load
-melolo_wire.js for a bounded window, then exit. The app keeps playing; the
-probe script re-taps ep1/ep2 externally via adb by the caller shell if needed."""
+"""Wire probe driver v2: SAME spawn pattern as run_hook.py (proven), single session,
+loads melolo_wire.js for a bounded window. No second session (v1 timed out)."""
 import sys, time
 try:
     import frida
@@ -11,7 +10,7 @@ except Exception as e:
 print(f"[driver] frida client {frida.__version__}", flush=True)
 PKG = sys.argv[1] if len(sys.argv) > 1 else "com.worldance.drama"
 SCRIPT = "ci/frida/melolo_wire.js"
-WINDOW = int(sys.argv[2]) if len(sys.argv) > 2 else 70
+WINDOW = int(sys.argv[2]) if len(sys.argv) > 2 else 90
 
 def on_message(message, data):
     t = message.get("type")
@@ -24,26 +23,14 @@ def on_message(message, data):
 
 device = frida.get_usb_device(timeout=30)
 print(f"[driver] device: {device}", flush=True)
-
-pid = None
-for p in device.enumerate_processes():
-    if PKG in (p.name or ""):
-        pid = p.pid
-        break
-if pid is None:
-    pid = device.spawn([PKG])
-    session = device.attach(pid)
-    script = session.create_script(open(SCRIPT).read())
-    script.on("message", on_message)
-    script.load()
-    device.resume(pid)
-    print(f"[driver] spawn+loaded pid={pid}", flush=True)
-else:
-    session = device.attach(pid)
-    script = session.create_script(open(SCRIPT).read())
-    script.on("message", on_message)
-    script.load()
-    print(f"[driver] attach+loaded pid={pid}", flush=True)
-
+pid = device.spawn([PKG])
+print(f"[driver] spawned pid={pid}", flush=True)
+session = device.attach(pid)
+print(f"[driver] attached", flush=True)
+script = session.create_script(open(SCRIPT).read())
+script.on("message", on_message)
+script.load()
+print("[driver] wire script loaded, resuming", flush=True)
+device.resume(pid)
 time.sleep(WINDOW)
 print("[driver] window done", flush=True)
