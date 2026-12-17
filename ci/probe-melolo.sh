@@ -1,8 +1,9 @@
 #!/bin/bash
-# Melolo streaming capture probe v5 (from android-emulator-ci/scripts/probe.sh).
-# v4 finding: SeriesDetailActivity/ShortSeriesActivity are not exported (Permission Denial).
-# v5: drive UI only — pass onboarding (age+gender Skip), tap a drama card on Discover,
-# then tap episode/play. Also try in-app Search tab typing the series title.
+# Melolo streaming capture probe v6 (from android-emulator-ci/scripts/probe.sh).
+# v5 finding: tap card -> SeriesDetailActivity opened; search path reached Ep.1 player.
+# BUT app RPC bodies are never logged (logcat has no video_model/drm lines).
+# v6: after playback starts, pull the app's on-device DB (t_serial_video_model caches
+# vid/main_url/backup_url/video_model for every played episode) via adb root.
 set -u
 PKG="com.worldance.drama"
 SERIES="${SERIES_ID:-7714309676715756549}"
@@ -31,7 +32,6 @@ subprocess.run(["adb","shell","input","tap",str(cx),str(cy)], timeout=20)
 PY
 }
 tap_first_card() {
-  # tap first drama title text node (long text ending with eps. nearby) — use first long clickable text
   python3 - "$1" <<'PY' || return 1
 import re, subprocess, sys
 t = open(sys.argv[1], errors="replace").read()
@@ -48,6 +48,18 @@ if not best:
 print(f"  card {best[0]!r} -> {best[1]},{best[2]}")
 subprocess.run(["adb","shell","input","tap",str(best[1]),str(best[2])], timeout=20)
 PY
+}
+pull_dbs() {
+  local tag="$1"
+  say "pull_dbs $tag (adb root)"
+  timeout 30 adb root >/dev/null 2>&1 || true
+  sleep 3; adb wait-for-device >/dev/null 2>&1 || true
+  timeout 20 adb shell "id" 2>/dev/null | tr -d '\r' | sed 's/^/  id: /'
+  timeout 30 adb shell "find /data/data/$PKG -maxdepth 3 \( -name '*.db' -o -name '*.db-*' -o -name '*.sqlite*' \) -exec ls -l {} +" 2>/dev/null | sed 's/^/  /' || true
+  mkdir -p "dbs_$tag"
+  timeout 30 adb shell "cp -r /data/data/$PKG/databases /sdcard/melolo_dbs_$tag 2>/dev/null; ls -la /sdcard/melolo_dbs_$tag 2>/dev/null" | sed 's/^/  /' || true
+  timeout 60 adb pull "/sdcard/melolo_dbs_$tag" "dbs_$tag" >/dev/null 2>&1 || true
+  find "dbs_$tag" -type f -exec ls -lh {} + 2>/dev/null | sed 's/^/  /' || echo "  (no db files pulled)"
 }
 
 say "waiting for boot..."
@@ -70,7 +82,6 @@ timeout 30 adb shell am start -n "$resolved" 2>&1 | sed 's/^/    /' || echo "(am
 sleep 12
 timeout 15 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 
-# onboarding: age -> gender(Skip works in v4 when tapped after Male attempt loop; here: Male then Submit, else Skip)
 for step in 1 2 3 4; do
   dumpwin "win_step$step.xml"
   say "step$step: $(texts_of "win_step$step.xml")"
@@ -78,7 +89,6 @@ for step in 1 2 3 4; do
     tap_text_in "win_step$step.xml" "18 - 24"; sleep 2; tap_text_in "win_step$step.xml" "Continue"; sleep 6; continue
   fi
   if grep -q "gender" "win_step$step.xml" 2>/dev/null; then
-    # try Skip first; if still there next loop, Male+Submit
     if tap_text_in "win_step$step.xml" "Skip"; then sleep 6; dumpwin "win_step${step}b.xml"
       if grep -q "gender" "win_step${step}b.xml" 2>/dev/null; then
         tap_text_in "win_step${step}b.xml" "Male"; sleep 2; tap_text_in "win_step${step}b.xml" "Submit"; sleep 6
@@ -90,32 +100,30 @@ for step in 1 2 3 4; do
 done
 dumpwin window_home.xml
 say "home: $(texts_of window_home.xml)"
-say "top=$(adb shell dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity | tr -d '\r')"
 
-# Path A: tap first drama card on Discover -> detail/player should auto-fetch video_model
-say "Path A: tap first drama card"
+# Path A: tap first drama card -> detail -> tap episode "1" precisely -> player
+say "Path A: card -> detail -> episode 1"
 tap_first_card window_home.xml || true
 sleep 15
 dumpwin window_after_card.xml
 say "after_card: $(texts_of window_after_card.xml)"
-timeout 20 adb shell screencap -p /sdcard/screen_card.png >/dev/null 2>&1 || true
-timeout 20 adb exec-out cat /sdcard/screen_card.png > screen_card.png 2>/dev/null || true
-# in detail, tap episode/play (center-lower), wait
-for n in 1 2; do
-  timeout 15 adb shell input tap 160 400 >/dev/null 2>&1 || true
-  sleep 10
-  dumpwin "window_cardplay$n.xml"
-  say "cardplay$n: $(texts_of "window_cardplay$n.xml")"
-done
+tap_text_in window_after_card.xml "1" || tap_text_in window_after_card.xml "Ep.1" || true
+sleep 15
+dumpwin window_after_ep1.xml
+say "after_ep1: $(texts_of window_after_ep1.xml)"
+timeout 20 adb shell screencap -p /sdcard/screen_player.png >/dev/null 2>&1 || true
+timeout 20 adb exec-out cat /sdcard/screen_player.png > screen_player.png 2>/dev/null || true
+pull_dbs pathA
 
-# Path B: Search tab -> type title -> tap result
-say "Path B: search tab"
+# Path B: search -> first result -> episode (backup; v5 reached Ep.1 player here)
+say "Path B: search"
+timeout 15 adb shell input keyevent 4 >/dev/null 2>&1 || true
+sleep 3
 dumpwin window_pre_search.xml
 tap_text_in window_pre_search.xml "Search" || true
 sleep 6
 dumpwin window_search.xml
 say "search: $(texts_of window_search.xml)"
-# tap search box (first editable / top area) then type
 timeout 15 adb shell input tap 160 120 >/dev/null 2>&1 || true
 sleep 2
 timeout 20 adb shell input text "$TITLE" >/dev/null 2>&1 || true
@@ -128,17 +136,19 @@ tap_first_card window_search_results.xml || true
 sleep 15
 dumpwin window_search_detail.xml
 say "search_detail: $(texts_of window_search_detail.xml)"
-timeout 15 adb shell input tap 160 400 >/dev/null 2>&1 || true
-sleep 10
+tap_text_in window_search_detail.xml "1" || timeout 15 adb shell input tap 160 400 >/dev/null 2>&1 || true
+sleep 15
 dumpwin window_search_play.xml
 say "search_play: $(texts_of window_search_play.xml)"
+pull_dbs pathB
 
 # ---- capture ----
 timeout 90 adb logcat -d -b all > logcat.txt 2>/dev/null || true
 timeout 60 adb logcat -d -b crash > crash.log 2>/dev/null || true
 say "logcat lines=$(wc -l < logcat.txt 2>/dev/null || echo 0)"
-echo "================ video_model / drm matches ================"
-grep -iE "video_model|drm_auth|kekPublicKey|play_auth|main_url|300001|GetVideoModel|tmtreader" logcat.txt | head -120 || echo "(tidak ada match)"
+echo "================ matches ================"
+grep -iE "video_model|drm_auth|kekPublicKey|play_auth|main_url|300001|GetVideoModel" logcat.txt | head -40 || echo "(logcat tidak memuat body RPC — sesuai dugaan v5)"
 grep -q "FATAL EXCEPTION" crash.log && { echo "FATAL:"; grep -A40 "FATAL EXCEPTION" crash.log | head -60; } || echo "tanpa FATAL EXCEPTION"
+find dbs_pathA dbs_pathB -type f -exec ls -lh {} + 2>/dev/null || echo "NO DB FILES"
 echo "DONE"
 exit 0
