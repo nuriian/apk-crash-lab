@@ -99,6 +99,8 @@ elif [ "$WIRE_MODE" = "2" ]; then
   python3 -u ci/frida/run_oracle.py > frida.log 2>&1 &
 elif [ "$WIRE_MODE" = "3" ]; then
   python3 -u ci/frida/run_sign.py > frida.log 2>&1 &
+elif [ "$WIRE_MODE" = "4" ]; then
+  python3 -u ci/frida/run_spade.py > frida.log 2>&1 &
 else
   python3 -u ci/frida/run_hook.py > frida.log 2>&1 &
 fi
