@@ -23,7 +23,7 @@ on:
         required: false
         default: ""
       wire_mode:
-        description: "0=model hook, 1=wire headers, 2=oracle (self-call arbitrary vid)"
+        description: "0=model hook, 1=wire headers, 2=oracle (self-call arbitrary vid), 3=sign capture (metasec headers)"
         required: false
         default: "0"
 
