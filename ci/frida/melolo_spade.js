@@ -1,4 +1,4 @@
-// Melolo SPADE plaintext probe v3: capture the DECRYPTED main_url inside the app.
+// Melolo SPADE plaintext probe v4: capture the DECRYPTED main_url inside the app.
 //
 // Why: fplay (fallback_api) answers plain HTTP 200 but its main_url is an HPKE
 // (X25519 + ChaCha20-Poly1305) sealed blob (SPADE V2, option 0x756a in
@@ -94,24 +94,48 @@ Java.perform(function () {
   }
   function hookNativeOnce() {
     if (spadeNativeHooked) return true;
+    // Enumerate ALL modules this process knows; log crypto-ish names once so the
+    // next run shows the exact registered name (findModuleByName("libttcrypto.so")
+    // missed in v3 because the loader registers it under a different name).
+    var all = Process.enumerateModules();
+    var names = [];
+    for (var mi = 0; mi < all.length; mi++) names.push(all[mi].name);
+    if (!hookNativeOnce._loggedNames) {
+      hookNativeOnce._loggedNames = true;
+      var cryptoish = names.filter(function (n) { return /ttcrypto|ttboring|ttmplayer|crypto|boringssl/i.test(n); });
+      log("modules total=" + all.length + " cryptoish=" + (cryptoish.join(",") || "(none)"));
+    }
+    // Preferred owner: the app's own crypto lib (exports verified in ELF).
     var mod = null;
-    // Crypto exports live in libttcrypto.so (libttmplayer only IMPORTS them;
-    // DT_NEEDED libttcrypto.so).  Hooking the importing module misses.
-    try { mod = Process.findModuleByName("libttcrypto.so"); } catch (e) {}
+    var PREF = ["libttcrypto.so", "libttboringssl.so"];
+    for (var pi = 0; pi < PREF.length && !mod; pi++) {
+      try { mod = Process.findModuleByName(PREF[pi]); } catch (e) {}
+    }
     if (!mod) {
-      // Fallback: first module *in this process* that exports EVP_AEAD_CTX_open
-      // and is not a system/app_process module.
-      var all = Process.enumerateModules();
-      for (var mi = 0; mi < all.length; mi++) {
-        var mn = all[mi].name;
-        if (mn.indexOf("app_process") >= 0 || mn.indexOf("libjavacrypto") >= 0) continue;
+      for (var mj = 0; mj < all.length; mj++) {
+        var mn = all[mj].name;
+        if (/ttcrypto|ttboringssl/i.test(mn)) { mod = all[mj]; break; }
+      }
+    }
+    if (!mod) {
+      // Last resort: first module exporting EVP_AEAD_CTX_open whose path is the
+      // app's own lib dir (NOT /system).  System copies (libandroid_runtime)
+      // are explicitly excluded -- v3 hooked those by mistake.
+      for (var mk = 0; mk < all.length; mk++) {
+        var mp = all[mk].path || "";
+        if (mp.indexOf("/system/") === 0 || mp.indexOf("/apex/") === 0) continue;
         try {
-          var cand = all[mi].getExportByName("EVP_AEAD_CTX_open");
-          if (cand) { mod = all[mi]; log("crypto owner fallback module=" + mn + " path=" + mod.path); break; }
+          var cand = all[mk].getExportByName("EVP_AEAD_CTX_open");
+          if (cand) { mod = all[mk]; log("crypto owner fallback (app path) module=" + all[mk].name + " path=" + mp); break; }
         } catch (e) {}
       }
     }
     if (!mod) return false;
+    if (mod.path && (mod.path.indexOf("/system/") === 0 || mod.path.indexOf("/apex/") === 0)) {
+      // Never hook a system crypto copy: the player calls its own bundled one.
+      log("refusing system crypto module " + mod.name + " path=" + mod.path + " (waiting for app lib)");
+      return false;
+    }
     log("crypto module loaded name=" + mod.name + " base=" + mod.base + " size=" + mod.size + " path=" + mod.path);
     var done = 0;
     function attachExport(name, handlers) {
@@ -128,8 +152,6 @@ Java.perform(function () {
       } catch (e) { log("attach fail " + name + ": " + e); }
     }
     // EVP_AEAD_CTX_open(ctx, out, out_len*, out_maxlen, nonce, nonce_len, in, in_len, ad, ad_len)
-    // The symbol may be imported; Frida can still attach to the resolved PLT target
-    // through the owning module.  Read out_len in onLeave (size_t*).
     attachExport("EVP_AEAD_CTX_open", {
       onEnter: function (args) {
         this.outPtr = args[1];
@@ -156,12 +178,9 @@ Java.perform(function () {
         } catch (e) { log("aead onLeave err: " + e); }
       }
     });
-    // X25519(out, priv, pub): capture the ephemeral private/public pair + shared secret input
     attachExport("X25519", {
       onEnter: function (args) {
         this.outPtr = args[0];
-        this.privPtr = args[1];
-        this.pubPtr = args[2];
         try { log("X25519 priv=" + hex(args[1], 32) + " pub_enc=" + hex(args[2], 32)); } catch (e) {}
       },
       onLeave: function (retval) {
@@ -170,14 +189,13 @@ Java.perform(function () {
     });
     attachExport("X25519_public_from_private", {
       onEnter: function (args) {
-        try { log("X25519_public_from_private priv=" + hex(args[1], 32) + " out_before=" + hex(args[0], 32)); } catch (e) {}
+        try { log("X25519_public_from_private priv=" + hex(args[1], 32)); } catch (e) {}
         this.outPtr = args[0];
       },
       onLeave: function (retval) {
         try { log("X25519_public_from_private out=" + hex(this.outPtr, 32)); } catch (e) {}
       }
     });
-    // HKDF(keylen, key, salt, info, ...) — variants differ; log the first pointer/length args best-effort.
     attachExport("HKDF", {
       onEnter: function (args) {
         try {
@@ -236,5 +254,5 @@ Java.perform(function () {
     log("hooked PlayerApiService (observe)");
   } catch (e) { log("hook PlayerApiService fail: " + e); }
 
-  log("spade probe v3 installed");
+  log("spade probe v4 installed");
 });
