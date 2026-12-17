@@ -1,15 +1,15 @@
 #!/bin/bash
-# Melolo streaming capture probe v8 (from android-emulator-ci/scripts/probe.sh).
-# v7 finding: MITM saw api.tmtreader.com connects (16) but ALL hosts failed cert trust
-# (incl. Google) -> CA never became a system cert (remount silently failed).
-# v8 fixes: (1) proper system-CA install via tmpfs overlay of /system/etc/security/cacerts
-#           + reboot, verified by ls; (2) fallback Frida hook on TTPlayer.createDrmAuth
-#           if TLS still pinned. Capture goal unchanged: valid drm_auth + main_url.
+# Melolo streaming capture probe v9 — Frida (from android-emulator-ci/scripts/probe.sh).
+# v8 finding: MITM decrypted CDN images but TTNet bypasses http_proxy (no api.tmtreader flows).
+# v9: frida-server (x86_64 build for emulator) + hook TTPlayer.createDrmAuth and
+# PlayerApiService get/mGetVideoModel to dump drm_auth + main_url in-process.
+# Same UI drive as v8 (age -> gender Skip -> card -> ep1 -> swipe ep2).
 set -u
 PKG="com.worldance.drama"
 SERIES="${SERIES_ID:-7714309676715756549}"
 VID="${VID:-7716974519092530181}"
 TITLE="${TITLE:-Love Too Loud to Hide}"
+FRIDA_VER="16.5.9"
 say() { echo "[melolo] $(date +%H:%M:%S) $*"; }
 
 dumpwin() { timeout 20 adb shell uiautomator dump /sdcard/win.xml >/dev/null 2>&1 || true; timeout 20 adb exec-out cat /sdcard/win.xml > "$1" 2>/dev/null || true; }
@@ -58,56 +58,28 @@ for i in $(seq 1 60); do
   [ "$b" = "1" ] && break
   sleep 5
 done
-say "boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') screen=$(adb shell wm size 2>/dev/null | tr -d '\r')"
-
-say "setting up mitmproxy..."
-pip install -q mitmproxy 2>&1 | tail -1 || true
-timeout 25 mitmdump --listen-port 18080 --set block_global=false --save-stream-file /tmp/preview.flow >/dev/null 2>&1 &
-MITM_PRE=$!
-sleep 12; kill $MITM_PRE 2>/dev/null || true
-CACERT=""
-for c in ~/.mitmproxy/mitmproxy-ca-cert.pem ~/.mitmproxy/mitmproxy-ca.pem; do [ -f "$c" ] && CACERT="$c" && break; done
-say "CA: $CACERT"
+say "boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') screen=$(adb shell wm size 2>/dev/null | tr -d '\r') abi=$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
 
 say "installing splits..."
 timeout 300 adb install-multiple -r apk/*.apk > install.out 2>&1 || true
 cat install.out
 
-# ---- system CA install (the v7 failure point) ----
-if [ -n "$CACERT" ]; then
-say "installing CA as SYSTEM cert..."
-HASH=$(python3 -c "
-import subprocess,sys
-data=open(sys.argv[1],'rb').read()
-h=subprocess.run(['openssl','x509','-inform','PEM','-subject_hash_old','-noout'], input=data, capture_output=True)
-print(h.stdout.decode().strip())
-" "$CACERT")
-say "hash=$HASH"
-cp "$CACERT" "/tmp/$HASH.0"
+# ---- frida-server (x86_64 for emulator) ----
+say "frida-server setup v$FRIDA_VER ..."
 timeout 30 adb root >/dev/null 2>&1 || true
 sleep 3; adb wait-for-device >/dev/null 2>&1 || true
-timeout 30 adb push "/tmp/$HASH.0" "/data/local/tmp/$HASH.0" 2>&1 | tail -1
-timeout 60 adb shell '
-set -x
-mkdir -p /data/local/tmp/cacerts
-cp /data/local/tmp/'"$HASH"'.0 /data/local/tmp/cacerts/ 2>/dev/null
-mount -t tmpfs tmpfs /system/etc/security/cacerts 2>/dev/null && echo MOUNT_OK || echo MOUNT_FAIL
-cp /data/local/tmp/'"$HASH"'.0 /system/etc/security/cacerts/'"$HASH"'.0 2>/dev/null && echo CP_OK || echo CP_FAIL
-chmod 644 /system/etc/security/cacerts/'"$HASH"'.0 2>/dev/null
-ls -l /system/etc/security/cacerts/ | head -20
-chcon u:object_r:system_file:s0 /system/etc/security/cacerts/'"$HASH"'.0 2>/dev/null || true
-' 2>&1 | sed 's/^/  /'
-timeout 20 adb shell settings put global http_proxy 10.0.2.2:18080 2>/dev/null || true
-say "proxy=$(adb shell settings get global http_proxy 2>/dev/null | tr -d '\r')"
-# quick trust check: curl from device? use ping to proxy port via nc if present, else just proceed
-timeout 15 adb shell src_check="$(adb shell getprop ro.build.version.sdk | tr -d '\r')" || true
+if [ ! -f /tmp/frida-server.bin ]; then
+  curl -sL --max-time 180 -o /tmp/frida-server.xz "https://github.com/frida/frida/releases/download/$FRIDA_VER/frida-server-$FRIDA_VER-android-x86_64.xz" -w "dl HTTP %{http_code} size %{size_download}\n"
+  xz -dkf /tmp/frida-server.xz && mv /tmp/frida-server /tmp/frida-server.bin || true
 fi
-
-rm -f flows.mitm flows.txt
-timeout 1200 mitmdump --listen-port 18080 --set block_global=false --save-stream-file flows.mitm > mitm_stdout.log 2>&1 &
-MITM_PID=$!
-say "mitmdump pid=$MITM_PID"
+ls -lh /tmp/frida-server* 2>/dev/null | head -3
+timeout 60 adb push /tmp/frida-server.bin /data/local/tmp/frida-server >/dev/null 2>&1 || true
+timeout 30 adb shell "chmod 755 /data/local/tmp/frida-server; ls -l /data/local/tmp/frida-server" | sed 's/^/  /'
+timeout 20 adb shell "pkill frida-server; sleep 1; nohup /data/local/tmp/frida-server >/dev/null 2>&1 & echo started" | sed 's/^/  /'
 sleep 5
+timeout 20 adb shell "ps -A | grep frida" | sed 's/^/  /' || true
+pip install -q frida-tools 2>&1 | tail -1 || true
+timeout 30 frida-ps -U 2>&1 | head -15 || true
 
 resolved=$(timeout 15 adb shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -n1 | tr -d '\r')
 say "resolve: $resolved"
@@ -115,6 +87,16 @@ timeout 10 adb logcat -b all -c 2>/dev/null || true
 timeout 30 adb shell am start -n "$resolved" 2>&1 | sed 's/^/    /' || echo "(am start err)"
 sleep 12
 timeout 15 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+say "pid before frida=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')"
+
+# ---- attach frida ----
+say "attaching frida..."
+rm -f frida.log
+timeout 600 frida -U -n "$PKG" -l ci/frida/melolo_hook.js --no-pause > frida.log 2>&1 &
+FRIDA_PID=$!
+sleep 12
+say "frida log head:"
+head -30 frida.log 2>/dev/null || true
 
 for step in 1 2 3 4; do
   dumpwin "win_step$step.xml"
@@ -134,9 +116,6 @@ for step in 1 2 3 4; do
 done
 dumpwin window_home.xml
 say "home: $(texts_of window_home.xml)"
-say "check mitm trust so far:"
-grep -c "api.tmtreader" mitm_stdout.log 2>/dev/null || echo 0
-grep "tmtreader" mitm_stdout.log 2>/dev/null | head -5 || true
 
 say "card -> detail -> ep1"
 tap_first_card window_home.xml || true
@@ -154,37 +133,11 @@ sleep 12
 dumpwin window_ep2.xml
 say "ep2: $(texts_of window_ep2.xml)"
 
-kill $MITM_PID 2>/dev/null || true
+sleep 5
+kill $FRIDA_PID 2>/dev/null || true
 sleep 3
-say "flows.mitm size=$(stat -c%s flows.mitm 2>/dev/null || echo 0)"
-python3 - <<'PY' > flows_summary.txt 2>&1 || true
-try:
-    from mitmproxy import io as mio
-    n = 0
-    with open("flows.mitm", "rb") as f:
-        r = mio.FlowReader(f)
-        for fl in r.stream():
-            n += 1
-            try:
-                req = fl.request
-                host = req.pretty_host; path = req.path
-                if any(k in path for k in ["video_model", "video_detail", "player", "tmtreader"]) or "tmtreader" in host:
-                    print(f"{req.method} {host}{path}")
-                    print(f"  headers: {dict(list(req.headers.items())[:14])}")
-                    body = req.get_content() or b""
-                    print(f"  body({len(body)}): {body[:2000]!r}")
-                    resp = getattr(fl, "response", None)
-                    if resp:
-                        rb = resp.get_content() or b""
-                        print(f"  resp {resp.status_code} len={len(rb)}: {rb[:2500]!r}")
-                    print()
-            except Exception:
-                pass
-    print(f"TOTAL FLOWS: {n}")
-except Exception as e:
-    print("flow parse err:", e)
-PY
-head -150 flows_summary.txt
+say "=== FRIDA CAPTURE ==="
+grep -aE "FRIDA|DRM |VM-REQ|VM-RESP|kek|mainUrl|hooked" frida.log 2>/dev/null | head -200 || head -100 frida.log
 
 timeout 90 adb logcat -d -b all > logcat.txt 2>/dev/null || true
 timeout 60 adb logcat -d -b crash > crash.log 2>/dev/null || true
