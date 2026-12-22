@@ -53,4 +53,6 @@ jobs:
           path: |
             crash.log
             install.out
+            screen_cold.png
+            screen_final.png
           if-no-files-found: ignore
