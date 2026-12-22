@@ -46,7 +46,9 @@ if [ -f "ci/$FS.xz" ]; then
   xz -dk -f "ci/$FS.xz" || say "xz GAGAL"
   ls -lh "ci/$FS" 2>&1 | head -1
   adb push "ci/$FS" /data/local/tmp/frida-server
-  adb shell "chmod 755 /data/local/tmp/frida-server"
+  adb root >/dev/null 2>&1 || true
+  sleep 2
+  adb shell chmod 755 /data/local/tmp/frida-server
   adb shell "killall frida-server 2>/dev/null; setsid /data/local/tmp/frida-server >/data/local/tmp/frida.log 2>&1 < /dev/null &"
   sleep 4
   adb shell "cat /data/local/tmp/frida.log 2>/dev/null | head -5; pidof frida-server || echo NOFRIDA"
@@ -73,6 +75,16 @@ try:
     print("[frida] target pid:", target, flush=True)
     if target is None: sys.exit(0)
     pid = target.pid if hasattr(target,"pid") else int(target)
+    import subprocess as _sp
+    cur=_sp.run(["adb","shell","pidof",PKG],capture_output=True,text=True).stdout.strip()
+    print("[frida] current pidof:",cur,"target:",pid,flush=True)
+    if str(pid) not in cur.split():
+        print("[frida] pid changed - relaunching app",flush=True)
+        _sp.run(["adb","shell","am","start","-n",cur or PKG+"/.MainLightIcon"],capture_output=True)
+        time.sleep(5)
+        cur=_sp.run(["adb","shell","pidof",PKG],capture_output=True,text=True).stdout.strip()
+        print("[frida] relaunched pidof:",cur,flush=True)
+        if cur.split(): pid=int(cur.split()[0])
     sess = dev.attach(pid)
     src = open("ci/hook.js").read()
     scr = sess.create_script(src)
