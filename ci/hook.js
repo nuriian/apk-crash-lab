@@ -1,40 +1,105 @@
-// MT probe hook6 — attach mode, minimal: dispatcher + enum helpers only (no System.loadLibrary hook!).
-function log(m) { console.log("[MTHOOK] " + m); }
-var installed = false;
-function install() {
-  if (installed) return true;
-  if (typeof Java === "undefined" || !Java.available) return false;
+// MT probe hook7 — stock spawn: log PackageManager signatures (reflection),
+// libc open/openat/__openat_2/fopen/access paths touching apk/proc, dispatcher op + stack, enum returns.
+function log(m) { console.log("[MTHOOK7] " + m); }
+function jstr(x) { try { return String(x); } catch (e) { return "?"; } }
+function sigInfo(r) {
   try {
-    Java.perform(function () {
-      try {
-        var D = Java.use("l.\u06db\u073a\u06df");
-        D["\u06eb\u1a78\u06db"].implementation = function (op) {
-          log("dispatcher op=" + op);
-          return this["\u06eb\u1a78\u06db"](op);
-        };
-        log("hooked dispatcher");
-      } catch (e) { log("dispatcher hook fail: " + e); }
-      try {
-        var En = Java.use("l.\u0733\u1a74\u0730");
-        ["\u06eb", "\u073a", "\u1a76"].forEach(function (m) {
-          try {
-            En[m].implementation = function () {
-              var r = this[m]();
-              log("enum." + m + "() -> " + r);
-              return r;
-            };
-            log("hooked enum." + m);
-          } catch (e) { log("enum." + m + " hook fail: " + e); }
-        });
-      } catch (e) { log("enum hook fail: " + e); }
-      installed = true;
-      log("install done");
-    });
-  } catch (e) { log("install exc: " + e); }
-  return installed;
+    var f = r.getClass().getField("signatures");
+    f.setAccessible(true);
+    var arr = f.get(r);
+    if (!arr) return " signatures=null";
+    var n = arr.length;
+    var out = " signatures=" + n;
+    for (var i = 0; i < n && i < 2; i++) {
+      var s = arr[i];
+      var cs = "";
+      try { cs = s.toCharsString(); } catch (e) {}
+      out += " [" + i + "] len=" + cs.length + " hc=" + s.hashCode() + " head=" + cs.substring(0, 30);
+    }
+    return out;
+  } catch (e) { return " sigErr=" + e; }
 }
-var tries = 0;
-var iv = setInterval(function () {
-  tries++;
-  if (install() || tries > 30) { clearInterval(iv); log("init end done=" + installed + " tries=" + tries); }
-}, 1000);
+function hookJava() {
+  try {
+    var APM = Java.use("android.app.ApplicationPackageManager");
+    ["getPackageInfo", "getPackageInfoAsUser"].forEach(function (mn) {
+      try {
+        var ovs = APM[mn].overloads;
+        log("hooking APM." + mn + " (" + ovs.length + " ov)");
+        ovs.forEach(function (ov) {
+          ov.implementation = function () {
+            var r = ov.apply(this, arguments);
+            var desc = [];
+            for (var i = 0; i < arguments.length; i++) { try { desc.push(jstr(arguments[i])); } catch (e) {} }
+            log("APM." + mn + "(" + desc.join(",") + ") -> " + r + sigInfo(r));
+            return r;
+          };
+        });
+      } catch (e) { log(mn + " hook fail: " + e); }
+    });
+  } catch (e) { log("APM fail: " + e); }
+  try {
+    var D = Java.use("l.\u06db\u073a\u06df");
+    D["\u06eb\u1a78\u06db"].implementation = function (op) {
+      var st = "";
+      try { st = Java.use("android.util.Log").getStackTraceString(Java.use("java.lang.Throwable").$new()).split("\n").slice(1, 6).join(" << "); } catch (e) {}
+      log("dispatcher op=0x" + (op >>> 0).toString(16) + " stack=" + st);
+      return this["\u06eb\u1a78\u06db"](op);
+    };
+    log("hooked dispatcher");
+  } catch (e) { log("dispatcher hook fail: " + e); }
+  try {
+    var En = Java.use("l.\u0733\u1a74\u0730");
+    ["\u06eb", "\u073a", "\u1a76"].forEach(function (m) {
+      try {
+        En[m].implementation = function () {
+          var r = this[m]();
+          log("enum." + m + "() -> " + r);
+          return r;
+        };
+        log("hooked enum." + m);
+      } catch (e) { log("enum." + m + " hook fail: " + e); }
+    });
+  } catch (e) { log("enum fail: " + e); }
+}
+function hookNative() {
+  ["open", "openat", "__openat_2", "fopen", "access", "lstat", "stat", "readlink"].forEach(function (name) {
+    var p = null;
+    try { p = Module.findExportByName("libc.so", name); } catch (e) {}
+    if (!p) { log("no libc export " + name); return; }
+    try {
+      Interceptor.attach(p, {
+        onEnter: function (args) {
+          try {
+            var s = null;
+            if (name === "fopen" || name === "access" || name === "lstat" || name === "stat" || name === "readlink" || name === "open") s = args[0].readCString();
+            else s = args[1].readCString();
+            if (!s) return;
+            if (s.indexOf("bin.mt.plus") < 0 && s.indexOf(".apk") < 0 && s.indexOf("/data/app") < 0 && s.indexOf("/proc/self") < 0) return;
+            var bt = "";
+            try {
+              bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 6).map(function (a) {
+                var sym = DebugSymbol.fromAddress(a);
+                return (sym.moduleName || "?") + "+" + (sym.offset !== undefined ? sym.offset.toString(16) : "?");
+              }).join(" < ");
+            } catch (e) {}
+            log("NATIVE " + name + "(" + s + ") from " + bt);
+          } catch (e) {}
+        }
+      });
+      log("hooked libc " + name);
+    } catch (e) { log("hook " + name + " fail: " + e); }
+  });
+}
+setImmediate(function () {
+  hookNative();
+  var tries = 0;
+  var iv = setInterval(function () {
+    tries++;
+    if (typeof Java !== "undefined" && Java.available) {
+      Java.perform(function () { hookJava(); });
+      clearInterval(iv);
+      log("java installed tries=" + tries);
+    } else if (tries > 60) { clearInterval(iv); log("java not available"); }
+  }, 1000);
+});
