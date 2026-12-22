@@ -42,12 +42,15 @@ case "$ABI" in
   *) FS="frida-server-17.9.6-android-arm" ;;
 esac
 if [ -f "ci/$FS.xz" ]; then
-  xz -dk -f "ci/$FS.xz" 2>/dev/null || true
-  rm -f "$FS"
-  adb push "ci/$FS" /data/local/tmp/frida-server >/dev/null 2>&1
-  adb shell "chmod 755 /data/local/tmp/frida-server; killall frida-server 2>/dev/null; nohup /data/local/tmp/frida-server >/dev/null 2>&1 &"
-  sleep 3
-  adb shell pidof frida-server | head -1
+  say "unxz ci/$FS.xz"
+  xz -dk -f "ci/$FS.xz" || say "xz GAGAL"
+  ls -lh "ci/$FS" 2>&1 | head -1
+  adb push "ci/$FS" /data/local/tmp/frida-server
+  adb shell "chmod 755 /data/local/tmp/frida-server"
+  adb shell "killall frida-server 2>/dev/null; setsid /data/local/tmp/frida-server >/data/local/tmp/frida.log 2>&1 < /dev/null &"
+  sleep 4
+  adb shell "cat /data/local/tmp/frida.log 2>/dev/null | head -5; pidof frida-server || echo NOFRIDA"
+  timeout 10 adb forward tcp:27042 tcp:27042 || true
 else
   say "frida-server file ci/$FS TIDAK ADA — skip frida"
 fi
