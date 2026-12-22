@@ -7,9 +7,14 @@
 #include <dirent.h>
 #include <stdbool.h>
 #include <string.h>
+#include <dlfcn.h>
+#include <android/log.h>
 #include <sys/system_properties.h>
 #include "xhook.h"
 #include "xh_log.h"
+
+#define LOG_TAG "MTKSIG"
+#define LOGI(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 static char apkPathBuf[1024];
 static char repPathBuf[1024];
@@ -22,7 +27,10 @@ static int isApkPath(const char *pathname) {
 
 int (*old_open)(const char *, int, mode_t);
 static int openImpl(const char *pathname, int flags, mode_t mode) {
-    if (isApkPath(pathname)) return old_open(repPath__, flags, mode);
+    if (isApkPath(pathname)) {
+        LOGI("redirect open %s -> %s", pathname, repPath__);
+        return old_open(repPath__, flags, mode);
+    }
     return old_open(pathname, flags, mode);
 }
 
@@ -34,7 +42,10 @@ static int open64Impl(const char *pathname, int flags, mode_t mode) {
 
 int (*old_openat)(int, const char*, int, mode_t);
 static int openatImpl(int fd, const char *pathname, int flags, mode_t mode) {
-    if (isApkPath(pathname)) return old_openat(fd, repPath__, flags, mode);
+    if (isApkPath(pathname)) {
+        LOGI("redirect openat %s -> %s", pathname, repPath__);
+        return old_openat(fd, repPath__, flags, mode);
+    }
     return old_openat(fd, pathname, flags, mode);
 }
 
@@ -46,19 +57,28 @@ static int openat64Impl(int fd, const char *pathname, int flags, mode_t mode) {
 
 int (*old___openat_2)(int, const char*, int);
 static int __openat_2Impl(int fd, const char *pathname, int flags) {
-    if (isApkPath(pathname)) return old___openat_2(fd, repPath__, flags);
+    if (isApkPath(pathname)) {
+        LOGI("redirect __openat_2 %s -> %s", pathname, repPath__);
+        return old___openat_2(fd, repPath__, flags);
+    }
     return old___openat_2(fd, pathname, flags);
 }
 
 int (*old___open_2)(const char*, int);
 static int __open_2Impl(const char *pathname, int flags) {
-    if (isApkPath(pathname)) return old___open_2(repPath__, flags);
+    if (isApkPath(pathname)) {
+        LOGI("redirect __open_2 %s -> %s", pathname, repPath__);
+        return old___open_2(repPath__, flags);
+    }
     return old___open_2(pathname, flags);
 }
 
 int (*old_access)(const char*, int);
 static int accessImpl(const char *pathname, int mode) {
-    if (isApkPath(pathname)) return old_access(repPath__, mode);
+    if (isApkPath(pathname)) {
+        LOGI("redirect access %s -> %s", pathname, repPath__);
+        return old_access(repPath__, mode);
+    }
     return old_access(pathname, mode);
 }
 
@@ -80,6 +100,7 @@ static ssize_t readlinkImpl(const char *pathname, char *buf, size_t bufsiz) {
                 size_t n = strlen(apkPathBuf);
                 if (n > bufsiz) n = bufsiz;
                 memcpy(buf, apkPathBuf, n);
+                LOGI("redirect readlink %s -> %s", tmp, apkPathBuf);
                 return (ssize_t) n;
             }
         }
@@ -106,7 +127,7 @@ static ssize_t readlinkatImpl(int dirfd, const char *pathname, char *buf, size_t
     return r;
 }
 
-static void installHooks(void) {
+static void registerHooks(void) {
     xhook_register(".*\\.so$", "openat64", (void *) openat64Impl, (void **) &old_openat64);
     xhook_register(".*\\.so$", "openat", (void *) openatImpl, (void **) &old_openat);
     xhook_register(".*\\.so$", "open64", (void *) open64Impl, (void **) &old_open64);
@@ -117,7 +138,26 @@ static void installHooks(void) {
     xhook_register(".*\\.so$", "faccessat", (void *) faccessatImpl, (void **) &old_faccessat);
     xhook_register(".*\\.so$", "readlink", (void *) readlinkImpl, (void **) &old_readlink);
     xhook_register(".*\\.so$", "readlinkat", (void *) readlinkatImpl, (void **) &old_readlinkat);
-    xhook_refresh(0);
+}
+
+static void preloadMtprotect(void) {
+    Dl_info info;
+    if (dladdr((void *) &registerHooks, &info) && info.dli_fname) {
+        char path[1024];
+        strncpy(path, info.dli_fname, sizeof(path) - 1);
+        path[sizeof(path) - 1] = '\0';
+        char *slash = strrchr(path, '/');
+        if (slash) {
+            strcpy(slash + 1, "libmtprotect.so");
+            LOGI("preload attempt %s (self=%s)", path, info.dli_fname);
+            void *h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+            LOGI("preload result %p err=%s", h, h ? "-" : dlerror());
+        } else {
+            LOGI("preload: no slash in %s", info.dli_fname);
+        }
+    } else {
+        LOGI("preload: dladdr failed");
+    }
 }
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
@@ -126,7 +166,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     repPathBuf[0] = '\0';
     __system_property_get("mt.signature.killer.path1", apkPathBuf);
     __system_property_get("mt.signature.killer.path2", repPathBuf);
-    installHooks();
+    LOGI("JNI_OnLoad path1=%s path2=%s", apkPathBuf, repPathBuf);
+    registerHooks();
+    preloadMtprotect();
+    int rc = xhook_refresh(0);
+    LOGI("xhook_refresh rc=%d", rc);
     return JNI_VERSION_1_6;
 }
 
@@ -142,5 +186,7 @@ Java_bin_mt_signature_KillerApplication_hookApkPath(JNIEnv *env, __attribute__((
     }
     if (a) (*env)->ReleaseStringUTFChars(env, apkPath, a);
     if (r) (*env)->ReleaseStringUTFChars(env, repPath, r);
-    installHooks();
+    registerHooks();
+    preloadMtprotect();
+    xhook_refresh(0);
 }
