@@ -3,19 +3,33 @@ on:
   workflow_dispatch:
     inputs:
       apk_path:
-        description: "Path APK di repo"
-        required: true
-        default: "apk/mt.apk"
+        description: "Path APK di repo (kosongkan bila pakai release)"
+        required: false
+        default: ""
       pkg:
         description: "Package name"
         required: true
         default: "bin.mt.plus"
+      release_tag:
+        description: "Tag release sumber APK"
+        required: false
+        default: ""
+      asset_name:
+        description: "Nama asset di release"
+        required: false
+        default: ""
 jobs:
   boot-and-hook:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Unduh APK dari release
+        if: inputs.release_tag != ''
+        run: |
+          curl -sL -o test-full.apk "https://github.com/${{ github.repository }}/releases/download/${{ inputs.release_tag }}/${{ inputs.asset_name }}"
+          ls -la test-full.apk
+          sha256sum test-full.apk
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -30,7 +44,7 @@ jobs:
           target: google_apis
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
-          script: bash ci/probe-mt.sh "${{ inputs.apk_path }}" "${{ inputs.pkg }}" "ci/hook.js"
+          script: bash ci/probe-mt.sh "${{ inputs.apk_path != '' && inputs.apk_path || 'test-full.apk' }}" "${{ inputs.pkg }}" "ci/hook.js"
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
