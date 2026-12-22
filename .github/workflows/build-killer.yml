@@ -1,0 +1,38 @@
+name: build-killer
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile native hook library (4 ABIs)
+        run: |
+          set -e
+          NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)
+          echo "NDK=$NDK"
+          test -d "$NDK"
+          BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+          SRC="killer-native/mt_jni.c killer-native/xhook.c killer-native/xh_core.c killer-native/xh_elf.c killer-native/xh_log.c killer-native/xh_util.c killer-native/xh_version.c"
+          rm -rf dist && mkdir -p dist
+          for spec in arm64-v8a:aarch64-linux-android23 armeabi-v7a:armv7a-linux-androideabi23 x86:i686-linux-android23 x86_64:x86_64-linux-android23; do
+            abi=${spec%%:*}
+            tgt=${spec##*:}
+            mkdir -p dist/$abi
+            "$BIN/${tgt}-clang" -shared -fPIC -O2 -I killer-native $SRC \
+              -llog -Wl,-soname,libSignatureKiller.so \
+              -o dist/$abi/libSignatureKiller.so
+            file dist/$abi/libSignatureKiller.so
+          done
+          (cd dist && zip -r ../killer-libs.zip .)
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "killer-build-${{ github.run_number }}" killer-libs.zip \
+            --title "killer-build-${{ github.run_number }}" \
+            --notes "native hook libs (open/openat/__openat_2/__open_2/access/readlink + prop paths)"
