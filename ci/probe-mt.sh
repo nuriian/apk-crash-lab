@@ -60,7 +60,10 @@ pip install -q frida-tools 2>&1 | tail -1 || true
 say "frida spawn mode (CLI)"
 adb shell am force-stop "$PKG" || true
 sleep 2
-timeout 150 frida -U -f "$PKG" -l ci/hook.js --runtime=v8 2>&1 | tee frida-spawn.log | grep -E "MTHOOK|error|Error|FATAL" || true
+{ sleep 100; } | timeout 150 frida -U -f "$PKG" -l ci/hook.js --runtime=v8 2>&1 | tee frida-spawn.log | grep -E "MTHOOK|Spawned|Resuming|error|Error" || true
+sleep 2
+adb shell pidof "$PKG" || echo "APP MATI setelah spawn"
+timeout 15 adb shell "cat /data/local/tmp/frida.log 2>/dev/null | head -3" || true
 say "frida CLI selesai"
 say "frida selesai"
 
