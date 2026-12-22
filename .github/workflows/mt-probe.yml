@@ -55,4 +55,6 @@ jobs:
             install.out
             screen_cold.png
             screen_final.png
+            ui_cold.xml
+            ui_final.xml
           if-no-files-found: ignore
