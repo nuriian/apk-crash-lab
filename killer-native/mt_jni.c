@@ -160,12 +160,41 @@ static void preloadMtprotect(void) {
     }
 }
 
+static void readJavaProp(JNIEnv *env, const char *key, char *out, size_t outsz) {
+    out[0] = '\0';
+    jclass sys = (*env)->FindClass(env, "java/lang/System");
+    if (!sys || (*env)->ExceptionCheck(env)) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return;
+    }
+    jmethodID mid = (*env)->GetStaticMethodID(env, sys, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;");
+    if (!mid || (*env)->ExceptionCheck(env)) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return;
+    }
+    jstring k = (*env)->NewStringUTF(env, key);
+    jstring v = (jstring)(*env)->CallStaticObjectMethod(env, sys, mid, k);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    } else if (v) {
+        const char *s = (*env)->GetStringUTFChars(env, v, 0);
+        if (s) {
+            strncpy(out, s, outsz - 1);
+            out[outsz - 1] = '\0';
+            (*env)->ReleaseStringUTFChars(env, v, s);
+        }
+    }
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
-    (void) vm; (void) reserved;
+    (void) reserved;
     apkPathBuf[0] = '\0';
     repPathBuf[0] = '\0';
-    __system_property_get("mt.signature.killer.path1", apkPathBuf);
-    __system_property_get("mt.signature.killer.path2", repPathBuf);
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) == JNI_OK && env != NULL) {
+        readJavaProp(env, "mt.signature.killer.path1", apkPathBuf, sizeof(apkPathBuf));
+        readJavaProp(env, "mt.signature.killer.path2", repPathBuf, sizeof(repPathBuf));
+    }
     LOGI("JNI_OnLoad path1=%s path2=%s", apkPathBuf, repPathBuf);
     registerHooks();
     preloadMtprotect();
