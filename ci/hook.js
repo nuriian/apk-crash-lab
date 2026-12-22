@@ -22,15 +22,6 @@ function sigInfo(r) {
 }
 function hookJava() {
   try {
-    var Sys = Java.use("java.lang.System");
-    Sys.loadLibrary.implementation = function (n) {
-      log("System.loadLibrary ENTER " + n);
-      try { var r = this.loadLibrary(n); log("System.loadLibrary OK " + n); return r; }
-      catch (e) { log("System.loadLibrary EXC " + n + " " + e); throw e; }
-    };
-    log("hooked System.loadLibrary");
-  } catch (e) { log("loadLibrary hook fail: " + e); }
-  try {
     var APM = Java.use("android.app.ApplicationPackageManager");
     ["getPackageInfo", "getPackageInfoAsUser"].forEach(function (mn) {
       try {
@@ -144,7 +135,7 @@ function hookNative() {
             if (this.isOpen) {
               var fd = rv.toInt32();
               if (fd >= 0) fdMap[fd] = this.s;
-              if (this.s) log("NAT-FD " + name + "(" + this.s + ") -> fd=" + fd);
+              if (this.s && this.s.indexOf("/proc/self/maps") < 0 && this.s.indexOf("/proc/self/fd") < 0) log("NAT-FD " + name + "(" + this.s + ") -> fd=" + fd);
             } else if (name === "readlink" && this.rbuf && this.rsz > 0) {
               var n = rv.toInt32();
               if (n > 0) {
@@ -172,7 +163,7 @@ function hookNative() {
               this.fd = args[0].toInt32(); this.buf = args[1]; this.cnt = args[2].toInt32();
               this.off2 = (name === "pread64") ? args[3].toString() : "";
             } else if (name === "close") { this.fd = args[0].toInt32(); if (this.fd in fdMap) log("NAT-CLOSE fd=" + this.fd + " was=" + fdMap[this.fd]); delete fdMap[this.fd]; } else { this.fd = args[0].toInt32(); this.pos = args[1].toString(); this.whence = args[2].toInt32(); }
-            if (this.prot && name !== "close") log("NATIVE " + name + " fd=" + this.fd + " path=" + (fdMap[this.fd] || "?") + (name === "pread64" ? " cnt=" + this.cnt + " off=" + this.off2 : "") + (name === "lseek" ? " pos=" + this.pos + " whence=" + this.whence : "") + " ra=" + modOff(this.returnAddress));
+            if (this.prot && name !== "close" && !(name === "read" && this.cnt <= 1)) log("NATIVE " + name + " fd=" + this.fd + " path=" + (fdMap[this.fd] || "?") + (name === "pread64" ? " cnt=" + this.cnt + " off=" + this.off2 : "") + (name === "lseek" ? " pos=" + this.pos + " whence=" + this.whence : "") + " ra=" + modOff(this.returnAddress));
           } catch (e) {}
         },
         onLeave: function (rv) {
