@@ -78,16 +78,39 @@ function hookJava() {
     });
   } catch (e) { log("enum fail: " + e); }
 }
+function modOff(a) {
+  try {
+    var m = Process.findModuleByAddress ? Process.findModuleByAddress(a) : Process.getModuleByAddress(a);
+    if (m) return m.name + "+" + a.sub(m.base).toString(16);
+  } catch (e) {}
+  return "" + a;
+}
+function btFrames(ctx, max) {
+  try {
+    return Thread.backtrace(ctx, Backtracer.ACCURATE).slice(0, max || 8).map(modOff).join(" < ");
+  } catch (e) { return "btErr " + e; }
+}
+function findLibcExport(name) {
+  var p = null;
+  try {
+    var libc = Process.findModuleByName ? Process.findModuleByName("libc.so") : Process.getModuleByName("libc.so");
+    if (libc) p = libc.findExportByName ? libc.findExportByName(name) : libc.getExportByName(name);
+  } catch (e) {}
+  if (!p) {
+    try { p = Module.findExportByName ? Module.findExportByName("libc.so", name) : Module.getExportByName("libc.so", name); } catch (e) {}
+  }
+  return p;
+}
+function isProtectCaller(ra) {
+  try {
+    var m = Process.findModuleByAddress ? Process.findModuleByAddress(ra) : Process.getModuleByAddress(ra);
+    if (m && m.name && m.name.indexOf("libmtprotect") >= 0) return true;
+  } catch (e) {}
+  return false;
+}
 function hookNative() {
   ["open", "openat", "__openat_2", "fopen", "access", "lstat", "stat", "readlink"].forEach(function (name) {
-    var p = null;
-    try {
-      var libc = Process.findModuleByName ? Process.findModuleByName("libc.so") : Process.getModuleByName("libc.so");
-      if (libc) p = libc.findExportByName ? libc.findExportByName(name) : libc.getExportByName(name);
-    } catch (e) {}
-    if (!p) {
-      try { p = Module.findExportByName ? Module.findExportByName("libc.so", name) : Module.getExportByName("libc.so", name); } catch (e) {}
-    }
+    var p = findLibcExport(name);
     if (!p) { log("no libc export " + name); return; }
     try {
       Interceptor.attach(p, {
@@ -98,14 +121,46 @@ function hookNative() {
             else s = args[1].readCString();
             if (!s) return;
             if (s.indexOf("bin.mt.plus") < 0 && s.indexOf(".apk") < 0 && s.indexOf("/data/app") < 0 && s.indexOf("/proc/self") < 0) return;
-            var bt = "";
-            try {
-              bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 6).map(function (a) {
-                var sym = DebugSymbol.fromAddress(a);
-                return (sym.moduleName || "?") + "+" + (sym.offset !== undefined ? sym.offset.toString(16) : "?");
-              }).join(" < ");
-            } catch (e) {}
-            log("NATIVE " + name + "(" + s + ") from " + bt);
+            this.s = s;
+            var bt = btFrames(this.context, 8);
+            if (bt.indexOf("libmtprotect") >= 0 || name === "__openat_2" || name === "access" || name === "readlink")
+              log("NATIVE " + name + "(" + s + ") ra=" + modOff(this.returnAddress) + " bt=" + bt);
+          } catch (e) {}
+        },
+        onLeave: function (rv) {
+          try {
+            if (this.s && this.s.indexOf("base.apk") >= 0)
+              log("NATIVE-RET " + name + "(" + this.s + ") ret=" + rv);
+          } catch (e) {}
+        }
+      });
+      log("hooked libc " + name);
+    } catch (e) { log("hook " + name + " fail: " + e); }
+  });
+  // read/close: log only when caller is libmtprotect.so
+  ["read", "close", "lseek", "pread64"].forEach(function (name) {
+    var p = findLibcExport(name);
+    if (!p) { log("no libc export " + name); return; }
+    try {
+      Interceptor.attach(p, {
+        onEnter: function (args) {
+          try {
+            this.prot = isProtectCaller(this.returnAddress);
+            if (name === "read" || name === "pread64") {
+              this.fd = args[0].toInt32(); this.buf = args[1]; this.cnt = args[2].toInt32();
+              this.off2 = (name === "pread64") ? args[3].toString() : "";
+            } else if (name === "close") { this.fd = args[0].toInt32(); } else { this.fd = args[0].toInt32(); this.pos = args[1].toString(); this.whence = args[2].toInt32(); }
+            if (this.prot) log("NATIVE " + name + " fd=" + this.fd + (name === "pread64" ? " cnt=" + this.cnt + " off=" + this.off2 : "") + " ra=" + modOff(this.returnAddress));
+          } catch (e) {}
+        },
+        onLeave: function (rv) {
+          try {
+            if (this.prot && (name === "read" || name === "pread64")) {
+              var head = "";
+              var n = rv.toInt32();
+              if (n > 0) head = hexdump(this.buf, { length: Math.min(n, 48), ansi: false }).replace(/\n/g, " / ");
+              log("NATIVE-RET " + name + " fd=" + this.fd + " ret=" + rv + " head=" + head);
+            }
           } catch (e) {}
         }
       });
