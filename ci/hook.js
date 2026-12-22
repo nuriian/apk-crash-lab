@@ -22,6 +22,15 @@ function sigInfo(r) {
 }
 function hookJava() {
   try {
+    var Sys = Java.use("java.lang.System");
+    Sys.loadLibrary.implementation = function (n) {
+      log("System.loadLibrary ENTER " + n);
+      try { var r = this.loadLibrary(n); log("System.loadLibrary OK " + n); return r; }
+      catch (e) { log("System.loadLibrary EXC " + n + " " + e); throw e; }
+    };
+    log("hooked System.loadLibrary");
+  } catch (e) { log("loadLibrary hook fail: " + e); }
+  try {
     var APM = Java.use("android.app.ApplicationPackageManager");
     ["getPackageInfo", "getPackageInfoAsUser"].forEach(function (mn) {
       try {
@@ -108,6 +117,7 @@ function isProtectCaller(ra) {
   } catch (e) {}
   return false;
 }
+var fdMap = {};
 function hookNative() {
   ["open", "openat", "__openat_2", "fopen", "access", "lstat", "stat", "readlink"].forEach(function (name) {
     var p = findLibcExport(name);
@@ -122,6 +132,8 @@ function hookNative() {
             if (!s) return;
             if (s.indexOf("bin.mt.plus") < 0 && s.indexOf(".apk") < 0 && s.indexOf("/data/app") < 0 && s.indexOf("/proc/self") < 0) return;
             this.s = s;
+            this.isOpen = (name === "open" || name === "openat" || name === "__openat_2");
+            if (name === "readlink") { this.rbuf = args[1]; this.rsz = args[2].toInt32(); }
             var bt = btFrames(this.context, 8);
             if (bt.indexOf("libmtprotect") >= 0 || name === "__openat_2" || name === "access" || name === "readlink")
               log("NATIVE " + name + "(" + s + ") ra=" + modOff(this.returnAddress) + " bt=" + bt);
@@ -129,8 +141,18 @@ function hookNative() {
         },
         onLeave: function (rv) {
           try {
-            if (this.s && this.s.indexOf("base.apk") >= 0)
-              log("NATIVE-RET " + name + "(" + this.s + ") ret=" + rv);
+            if (this.isOpen) {
+              var fd = rv.toInt32();
+              if (fd >= 0) fdMap[fd] = this.s;
+              if (this.s) log("NAT-FD " + name + "(" + this.s + ") -> fd=" + fd);
+            } else if (name === "readlink" && this.rbuf && this.rsz > 0) {
+              var n = rv.toInt32();
+              if (n > 0) {
+                var out = "";
+                try { out = this.rbuf.readCString(n); } catch (e) { out = this.rbuf.readCString(); }
+                log("NAT-LINK " + this.s + " -> " + out);
+              }
+            }
           } catch (e) {}
         }
       });
@@ -149,8 +171,8 @@ function hookNative() {
             if (name === "read" || name === "pread64") {
               this.fd = args[0].toInt32(); this.buf = args[1]; this.cnt = args[2].toInt32();
               this.off2 = (name === "pread64") ? args[3].toString() : "";
-            } else if (name === "close") { this.fd = args[0].toInt32(); } else { this.fd = args[0].toInt32(); this.pos = args[1].toString(); this.whence = args[2].toInt32(); }
-            if (this.prot) log("NATIVE " + name + " fd=" + this.fd + (name === "pread64" ? " cnt=" + this.cnt + " off=" + this.off2 : "") + " ra=" + modOff(this.returnAddress));
+            } else if (name === "close") { this.fd = args[0].toInt32(); if (this.fd in fdMap) log("NAT-CLOSE fd=" + this.fd + " was=" + fdMap[this.fd]); delete fdMap[this.fd]; } else { this.fd = args[0].toInt32(); this.pos = args[1].toString(); this.whence = args[2].toInt32(); }
+            if (this.prot && name !== "close") log("NATIVE " + name + " fd=" + this.fd + " path=" + (fdMap[this.fd] || "?") + (name === "pread64" ? " cnt=" + this.cnt + " off=" + this.off2 : "") + (name === "lseek" ? " pos=" + this.pos + " whence=" + this.whence : "") + " ra=" + modOff(this.returnAddress));
           } catch (e) {}
         },
         onLeave: function (rv) {
@@ -159,7 +181,7 @@ function hookNative() {
               var head = "";
               var n = rv.toInt32();
               if (n > 0) head = hexdump(this.buf, { length: Math.min(n, 48), ansi: false }).replace(/\n/g, " / ");
-              log("NATIVE-RET " + name + " fd=" + this.fd + " ret=" + rv + " head=" + head);
+              log("NATIVE-RET " + name + " fd=" + this.fd + " path=" + (fdMap[this.fd] || "?") + " ret=" + rv + " head=" + head);
             }
           } catch (e) {}
         }
@@ -170,13 +192,20 @@ function hookNative() {
 }
 setImmediate(function () {
   hookNative();
-  var tries = 0;
-  var iv = setInterval(function () {
-    tries++;
+  function tryJava() {
     if (typeof Java !== "undefined" && Java.available) {
       Java.perform(function () { hookJava(); });
-      clearInterval(iv);
-      log("java installed tries=" + tries);
-    } else if (tries > 60) { clearInterval(iv); log("java not available"); }
-  }, 1000);
+      return true;
+    }
+    return false;
+  }
+  if (!tryJava()) {
+    var tries = 0;
+    var iv = setInterval(function () {
+      tries++;
+      if (tryJava() || tries > 400) { clearInterval(iv); log("java init tries=" + tries); }
+    }, 25);
+  } else {
+    log("java init immediate");
+  }
 });
