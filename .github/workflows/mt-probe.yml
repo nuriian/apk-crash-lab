@@ -1,0 +1,42 @@
+name: mt-probe
+on:
+  workflow_dispatch:
+    inputs:
+      apk_path:
+        description: "Path APK di repo"
+        required: true
+        default: "apk/mt.apk"
+      pkg:
+        description: "Package name"
+        required: true
+        default: "bin.mt.plus"
+jobs:
+  boot-and-hook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          script: bash ci/probe-mt.sh "${{ inputs.apk_path }}" "${{ inputs.pkg }}" "ci/hook.js"
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mt-crash-log
+          path: |
+            crash.log
+            install.out
+          if-no-files-found: ignore
