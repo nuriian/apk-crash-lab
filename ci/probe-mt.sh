@@ -38,6 +38,12 @@ adb pull /sdcard/ui_cold.xml ui_cold.xml >/dev/null 2>&1 || true
 tr '>' '\n' < ui_cold.xml 2>/dev/null | sed -n 's/.*text="\([^"]*\)".*/\1/p' | grep -v '^$' | head -60
 timeout 20 adb exec-out screencap -p > screen_cold.png 2>/dev/null || true
 ls -l screen_cold.png 2>/dev/null || true
+say "tap agree"
+adb shell input tap 223 596 || true
+sleep 5
+timeout 25 adb shell uiautomator dump /sdcard/ui_agree.xml >/dev/null 2>&1 || true
+adb pull /sdcard/ui_agree.xml ui_agree.xml >/dev/null 2>&1 || true
+tr '>' '\n' < ui_agree.xml 2>/dev/null | sed -n 's/.*text="\([^"]*\)".*/\1/p' | grep -v '^$' | head -40
 
 # --- Frida: push server sesuai ABI device ---
 say "frida setup"
