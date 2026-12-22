@@ -81,12 +81,17 @@ TAP=$!
 kill $TAP 2>/dev/null || true
 say "dispatcher calls: $(grep -c 'dispatcher op=' frida-spawn.log || echo 0) enumVip: $(grep -c 'enum.۫()' frida-spawn.log || echo 0) enumLife: $(grep -c 'enum.ܺ()' frida-spawn.log || echo 0) enumLogin: $(grep -c 'enum.᩶()' frida-spawn.log || echo 0)"
 adb shell pidof "$PKG" || echo "APP MATI setelah spawn"
-say "open menu"
-adb shell input tap 296 52 || true
+say "drawer attempt"
+adb shell input tap 28 52 || true
+sleep 3
+timeout 25 adb shell uiautomator dump /sdcard/ui_left.xml >/dev/null 2>&1 || true
+adb pull /sdcard/ui_left.xml ui_left.xml >/dev/null 2>&1 || true
+tr '>' '\n' < ui_left.xml 2>/dev/null | sed -n 's/.*text="\([^"]*\)".*/\1/p' | grep -v '^$' | head -40
+adb shell input swipe 5 300 260 300 400 || true
 sleep 3
 timeout 25 adb shell uiautomator dump /sdcard/ui_menu.xml >/dev/null 2>&1 || true
 adb pull /sdcard/ui_menu.xml ui_menu.xml >/dev/null 2>&1 || true
-tr '>' '\n' < ui_menu.xml 2>/dev/null | sed -n 's/.*text="\([^"]*\)".*/\1/p' | grep -v '^$' | head -60
+tr '>' '\n' < ui_menu.xml 2>/dev/null | sed -n 's/.*text="\([^"]*\)".*/\1/p' | grep -v '^$' | head -40
 adb shell input keyevent KEYCODE_BACK || true
 sleep 2
 say "final UI dump"
