@@ -89,14 +89,27 @@ static int faccessatImpl(int dirfd, const char *pathname, int mode, int flags) {
 }
 
 ssize_t (*old_readlink)(const char*, char*, size_t);
+static int isRepTarget(const char *target) {
+    if (repPathBuf[0] == '\0') return 0;
+    if (strcmp(target, repPathBuf) == 0) return 1;
+    const char *slash = strrchr(repPathBuf, '/');
+    const char *base = slash ? slash + 1 : repPathBuf;
+    size_t tl = strlen(target), bl = strlen(base);
+    if (bl == 0 || tl < bl) return 0;
+    if (strcmp(target + tl - bl, base) != 0) return 0;
+    return (tl == bl) || (target[tl - bl - 1] == '/');
+}
 static ssize_t readlinkImpl(const char *pathname, char *buf, size_t bufsiz) {
     ssize_t r = old_readlink(pathname, buf, bufsiz);
     if (r > 0) {
-        char tmp[256];
+        char tmp[512];
         if ((size_t) r < sizeof(tmp)) {
             memcpy(tmp, buf, (size_t) r);
             tmp[r] = '\0';
-            if (repPathBuf[0] != '\0' && strcmp(tmp, repPathBuf) == 0) {
+            if (strstr(tmp, "killer_origin") != NULL && !isRepTarget(tmp)) {
+                LOGI("readlink raw %s -> %s (rep=%s)", pathname, tmp, repPathBuf);
+            }
+            if (isRepTarget(tmp)) {
                 size_t n = strlen(apkPathBuf);
                 if (n > bufsiz) n = bufsiz;
                 memcpy(buf, apkPathBuf, n);
@@ -112,14 +125,15 @@ ssize_t (*old_readlinkat)(int, const char*, char*, size_t);
 static ssize_t readlinkatImpl(int dirfd, const char *pathname, char *buf, size_t bufsiz) {
     ssize_t r = old_readlinkat(dirfd, pathname, buf, bufsiz);
     if (r > 0) {
-        char tmp[256];
+        char tmp[512];
         if ((size_t) r < sizeof(tmp)) {
             memcpy(tmp, buf, (size_t) r);
             tmp[r] = '\0';
-            if (repPathBuf[0] != '\0' && strcmp(tmp, repPathBuf) == 0) {
+            if (isRepTarget(tmp)) {
                 size_t n = strlen(apkPathBuf);
                 if (n > bufsiz) n = bufsiz;
                 memcpy(buf, apkPathBuf, n);
+                LOGI("redirect readlinkat %s -> %s", tmp, apkPathBuf);
                 return (ssize_t) n;
             }
         }
