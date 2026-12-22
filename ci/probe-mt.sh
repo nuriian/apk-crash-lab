@@ -34,7 +34,8 @@ for i in $(seq 1 10); do adb shell pidof "$PKG" >/dev/null 2>&1 && { alive=1; br
 sleep 20
 say "cold UI dump"
 timeout 25 adb shell uiautomator dump /sdcard/ui_cold.xml >/dev/null 2>&1 || true
-timeout 10 adb shell cat /sdcard/ui_cold.xml 2>/dev/null | head -c 3500; echo
+adb pull /sdcard/ui_cold.xml ui_cold.xml >/dev/null 2>&1 || true
+tr '>' '\n' < ui_cold.xml 2>/dev/null | sed -n 's/.*text="\([^"]*\)".*/\1/p' | grep -v '^$' | head -60
 timeout 20 adb exec-out screencap -p > screen_cold.png 2>/dev/null || true
 ls -l screen_cold.png 2>/dev/null || true
 
@@ -75,7 +76,8 @@ say "dispatcher calls: $(grep -c 'dispatcher op=' frida-spawn.log || echo 0) enu
 adb shell pidof "$PKG" || echo "APP MATI setelah spawn"
 say "final UI dump"
 timeout 25 adb shell uiautomator dump /sdcard/ui_final.xml >/dev/null 2>&1 || true
-timeout 10 adb shell cat /sdcard/ui_final.xml 2>/dev/null | head -c 3500; echo
+adb pull /sdcard/ui_final.xml ui_final.xml >/dev/null 2>&1 || true
+tr '>' '\n' < ui_final.xml 2>/dev/null | sed -n 's/.*text="\([^"]*\)".*/\1/p' | grep -v '^$' | head -60
 timeout 20 adb exec-out screencap -p > screen_final.png 2>/dev/null || true
 ls -l screen_final.png 2>/dev/null || true
 say "frida CLI selesai"
