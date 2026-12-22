@@ -8,10 +8,11 @@ function sigInfo(r) {
     f.setAccessible(true);
     var arr = f.get(r);
     if (!arr) return " signatures=null";
-    var n = arr.length;
+    var Arr = Java.use("java.lang.reflect.Array");
+    var n = Arr.getLength(arr);
     var out = " signatures=" + n;
     for (var i = 0; i < n && i < 2; i++) {
-      var s = arr[i];
+      var s = Arr.get(arr, i);
       var cs = "";
       try { cs = s.toCharsString(); } catch (e) {}
       out += " [" + i + "] len=" + cs.length + " hc=" + s.hashCode() + " head=" + cs.substring(0, 30);
@@ -49,6 +50,21 @@ function hookJava() {
     log("hooked dispatcher");
   } catch (e) { log("dispatcher hook fail: " + e); }
   try {
+    var ACF = Java.use("l.\u06e2\u0736");
+    ACF["instantiateApplication"].overload("java.lang.ClassLoader", "java.lang.String").implementation = function (cl, cn) {
+      log("ACF.instantiateApplication enter cn=" + cn);
+      try {
+        var r = this["instantiateApplication"](cl, cn);
+        log("ACF.instantiateApplication ok -> " + r);
+        return r;
+      } catch (e) {
+        log("ACF.instantiateApplication EXC " + e + "\n" + e.stack);
+        throw e;
+      }
+    };
+    log("hooked instantiateApplication");
+  } catch (e) { log("ACF hook fail: " + e); }
+  try {
     var En = Java.use("l.\u0733\u1a74\u0730");
     ["\u06eb", "\u073a", "\u1a76"].forEach(function (m) {
       try {
@@ -65,7 +81,13 @@ function hookJava() {
 function hookNative() {
   ["open", "openat", "__openat_2", "fopen", "access", "lstat", "stat", "readlink"].forEach(function (name) {
     var p = null;
-    try { p = Module.findExportByName("libc.so", name); } catch (e) {}
+    try {
+      var libc = Process.findModuleByName ? Process.findModuleByName("libc.so") : Process.getModuleByName("libc.so");
+      if (libc) p = libc.findExportByName ? libc.findExportByName(name) : libc.getExportByName(name);
+    } catch (e) {}
+    if (!p) {
+      try { p = Module.findExportByName ? Module.findExportByName("libc.so", name) : Module.getExportByName("libc.so", name); } catch (e) {}
+    }
     if (!p) { log("no libc export " + name); return; }
     try {
       Interceptor.attach(p, {
