@@ -32,6 +32,11 @@ alive=0
 for i in $(seq 1 10); do adb shell pidof "$PKG" >/dev/null 2>&1 && { alive=1; break; }; sleep 3; done
 [ "$alive" = "1" ] && say "PROSES HIDUP pid=$(adb shell pidof "$PKG" | tr -d '\r')" || say "PROSES TIDAK PERNAH HIDUP"
 sleep 20
+say "cold UI dump"
+timeout 25 adb shell uiautomator dump /sdcard/ui_cold.xml >/dev/null 2>&1 || true
+timeout 10 adb shell cat /sdcard/ui_cold.xml 2>/dev/null | head -c 3500; echo
+timeout 20 adb exec-out screencap -p > screen_cold.png 2>/dev/null || true
+ls -l screen_cold.png 2>/dev/null || true
 
 # --- Frida: push server sesuai ABI device ---
 say "frida setup"
@@ -68,6 +73,11 @@ TAP=$!
 kill $TAP 2>/dev/null || true
 say "dispatcher calls: $(grep -c 'dispatcher op=' frida-spawn.log || echo 0) enumVip: $(grep -c 'enum.۫()' frida-spawn.log || echo 0) enumLife: $(grep -c 'enum.ܺ()' frida-spawn.log || echo 0) enumLogin: $(grep -c 'enum.᩶()' frida-spawn.log || echo 0)"
 adb shell pidof "$PKG" || echo "APP MATI setelah spawn"
+say "final UI dump"
+timeout 25 adb shell uiautomator dump /sdcard/ui_final.xml >/dev/null 2>&1 || true
+timeout 10 adb shell cat /sdcard/ui_final.xml 2>/dev/null | head -c 3500; echo
+timeout 20 adb exec-out screencap -p > screen_final.png 2>/dev/null || true
+ls -l screen_final.png 2>/dev/null || true
 say "frida CLI selesai"
 say "frida selesai"
 
