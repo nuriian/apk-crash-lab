@@ -20,6 +20,7 @@ sleep 2
 say "install $APK"
 adb install -r -d -t "$APK" > install.out 2>&1 || true
 cat install.out
+adb shell appops set "$PKG" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true
 grep -q Success install.out || { say "INSTALL GAGAL"; exit 2; }
 
 resolved=$(timeout 15 adb shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -n1 | tr -d '\r')
