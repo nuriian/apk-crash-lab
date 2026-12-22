@@ -60,13 +60,11 @@ pip install -q frida-tools 2>&1 | tail -1 || true
 say "killer extraction check:"
 timeout 10 adb shell "ls -la /data/user/0/$PKG/killer_origin.apk 2>&1 | head -2" || true
 
-# attach mode by PID: app sudah hidup dari tahap install+start di atas
-say "frida attach mode by PID timeout150"
-PID=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}')
-say "attach PID=$PID"
+# spawn mode: Frida install hook sebelum app resume (untuk stock diagnostic)
+say "frida spawn mode timeout180"
 ( for n in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 12; adb shell input tap 540 1200; adb shell input swipe 540 1800 540 900 300; done ) &
 TAP=$!
-{ sleep 140; } | timeout 150 frida -U -p "$PID" -l "$HOOK" --runtime=v8 2>&1 | tee frida-spawn.log | grep -E "MTHOOK|error|Error" || true
+{ sleep 160; } | timeout 180 frida -U -f "$PKG" -l "$HOOK" --runtime=v8 2>&1 | tee frida-spawn.log | grep -E "MTHOOK|error|Error" || true
 kill $TAP 2>/dev/null || true
 say "dispatcher calls: $(grep -c 'dispatcher op=' frida-spawn.log || echo 0) enumVip: $(grep -c 'enum.۫()' frida-spawn.log || echo 0) enumLife: $(grep -c 'enum.ܺ()' frida-spawn.log || echo 0) enumLogin: $(grep -c 'enum.᩶()' frida-spawn.log || echo 0)"
 adb shell pidof "$PKG" || echo "APP MATI setelah spawn"
