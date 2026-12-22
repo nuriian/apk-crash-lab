@@ -42,7 +42,8 @@ case "$ABI" in
   *) FS="frida-server-17.9.6-android-arm" ;;
 esac
 if [ -f "ci/$FS.xz" ]; then
-  xz -dk "ci/$FS.xz" 2>/dev/null || true
+  xz -dk -f "ci/$FS.xz" 2>/dev/null || true
+  rm -f "$FS"
   adb push "ci/$FS" /data/local/tmp/frida-server >/dev/null 2>&1
   adb shell "chmod 755 /data/local/tmp/frida-server; killall frida-server 2>/dev/null; nohup /data/local/tmp/frida-server >/dev/null 2>&1 &"
   sleep 3
