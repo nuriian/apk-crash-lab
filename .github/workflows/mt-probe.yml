@@ -58,4 +58,5 @@ jobs:
             ui_cold.xml
             ui_final.xml
             ui_agree.xml
+            ui_menu.xml
           if-no-files-found: ignore
