@@ -57,46 +57,11 @@ else
   say "frida-server file ci/$FS TIDAK ADA — skip frida"
 fi
 pip install -q frida-tools 2>&1 | tail -1 || true
-python3 - << PYEOF
-import frida, time, sys
-PKG="$PKG"
-try:
-    dev = frida.get_usb_device(timeout=15)
-    procs = dev.enumerate_processes()
-    target = None
-    for p in procs:
-        if p.name.startswith("MT") or PKG in (p.parameters.get("identifier","") if hasattr(p,"parameters") else ""):
-            target = p; break
-    if target is None:
-        # attach by pid via adb pidof
-        import subprocess
-        pid = subprocess.run(["adb","shell","pidof",PKG],capture_output=True,text=True).stdout.strip().split()
-        if pid: target = int(pid[0])
-    print("[frida] target pid:", target, flush=True)
-    if target is None: sys.exit(0)
-    pid = target.pid if hasattr(target,"pid") else int(target)
-    import subprocess as _sp
-    cur=_sp.run(["adb","shell","pidof",PKG],capture_output=True,text=True).stdout.strip()
-    print("[frida] current pidof:",cur,"target:",pid,flush=True)
-    if str(pid) not in cur.split():
-        print("[frida] pid changed - relaunching app",flush=True)
-        _sp.run(["adb","shell","am","start","-n",cur or PKG+"/.MainLightIcon"],capture_output=True)
-        time.sleep(5)
-        cur=_sp.run(["adb","shell","pidof",PKG],capture_output=True,text=True).stdout.strip()
-        print("[frida] relaunched pidof:",cur,flush=True)
-        if cur.split(): pid=int(cur.split()[0])
-    sess = dev.attach(pid)
-    src = open("ci/hook.js").read()
-    scr = sess.create_script(src)
-    scr.on("message", lambda m,d: print("[msg]", m, flush=True))
-    scr.load()
-    print("[frida] hook loaded", flush=True)
-    time.sleep(90)
-    try: sess.detach()
-    except: pass
-except Exception as e:
-    print("[frida] error:", e, flush=True)
-PYEOF
+say "frida spawn mode (CLI)"
+adb shell am force-stop "$PKG" || true
+sleep 2
+timeout 150 frida -U -f "$PKG" -l ci/hook.js --runtime=v8 2>&1 | tee frida-spawn.log | grep -E "MTHOOK|error|Error|FATAL" || true
+say "frida CLI selesai"
 say "frida selesai"
 
 pkill -f frida || true
