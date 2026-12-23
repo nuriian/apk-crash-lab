@@ -1,6 +1,8 @@
 #include <jni.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <malloc.h>
 #include <unistd.h>
@@ -141,6 +143,40 @@ static ssize_t readlinkatImpl(int dirfd, const char *pathname, char *buf, size_t
     return r;
 }
 
+static long (*old_syscall_fn)(long, ...);
+static long syscallImpl(long number, ...) {
+    va_list ap;
+    va_start(ap, number);
+    long a[6];
+    for (int i = 0; i < 6; i++) a[i] = va_arg(ap, long);
+    va_end(ap);
+#ifdef __NR_openat
+    if (number == __NR_openat) {
+        const char *p = (const char *) a[1];
+        if (p && (strstr(p, "base.apk") || strstr(p, "killer_origin.apk"))) LOGI("syscall openat %s flags=%lx", p, a[2]);
+        if (isApkPath(p)) {
+            LOGI("redirect syscall openat %s -> %s", p, repPath__);
+            a[0] = AT_FDCWD;
+            a[1] = (long) repPath__;
+        }
+    }
+#endif
+#ifdef __NR_faccessat
+    if (number == __NR_faccessat) {
+        const char *p = (const char *) a[1];
+        if (p && (strstr(p, "base.apk") || strstr(p, "killer_origin.apk"))) LOGI("syscall faccessat %s", p);
+        if (isApkPath(p)) { a[0] = AT_FDCWD; a[1] = (long) repPath__; }
+    }
+#endif
+#ifdef __NR_readlinkat
+    if (number == __NR_readlinkat) {
+        const char *p = (const char *) a[1];
+        if (p && (strstr(p, "base.apk") || strstr(p, "killer_origin.apk"))) LOGI("syscall readlinkat %s", p);
+    }
+#endif
+    return old_syscall_fn(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
 static void registerHooks(void) {
     xhook_register(".*\\.so$", "openat64", (void *) openat64Impl, (void **) &old_openat64);
     xhook_register(".*\\.so$", "openat", (void *) openatImpl, (void **) &old_openat);
@@ -152,6 +188,7 @@ static void registerHooks(void) {
     xhook_register(".*\\.so$", "faccessat", (void *) faccessatImpl, (void **) &old_faccessat);
     xhook_register(".*\\.so$", "readlink", (void *) readlinkImpl, (void **) &old_readlink);
     xhook_register(".*\\.so$", "readlinkat", (void *) readlinkatImpl, (void **) &old_readlinkat);
+    xhook_register(".*\\.so$", "syscall", (void *) syscallImpl, (void **) &old_syscall_fn);
 }
 
 static void preloadMtprotect(void) {
