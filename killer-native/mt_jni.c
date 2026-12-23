@@ -204,7 +204,6 @@ static void registerHooks(void) {
     xhook_register(".*\\.so$", "faccessat", (void *) faccessatImpl, (void **) &old_faccessat);
     xhook_register(".*\\.so$", "readlink", (void *) readlinkImpl, (void **) &old_readlink);
     xhook_register(".*\\.so$", "readlinkat", (void *) readlinkatImpl, (void **) &old_readlinkat);
-    xhook_register(".*\\.so$", "syscall", (void *) syscallImpl, (void **) &old_syscall_fn);
     xhook_register(".*\\.so$", "lstat", (void *) lstatImpl, (void **) &old_lstat);
     xhook_register(".*\\.so$", "stat", (void *) statImpl, (void **) &old_stat_fn);
 }
