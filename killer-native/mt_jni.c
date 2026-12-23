@@ -221,6 +221,13 @@ JNIEXPORT void JNICALL
 Java_bin_mt_signature_KillerApplication_hookApkPath(JNIEnv *env, __attribute__((unused)) jclass clazz, jstring apkPath, jstring repPath) {
     const char *a = (*env)->GetStringUTFChars(env, apkPath, 0);
     const char *r = (*env)->GetStringUTFChars(env, repPath, 0);
+    if (a && a[0] == '\0') {
+        apkPathBuf[0] = '\0';
+        repPathBuf[0] = '\0';
+        if (r) (*env)->ReleaseStringUTFChars(env, repPath, r);
+        (*env)->ReleaseStringUTFChars(env, apkPath, a);
+        return;
+    }
     if (a && r) {
         strncpy(apkPathBuf, a, sizeof(apkPathBuf) - 1);
         apkPathBuf[sizeof(apkPathBuf) - 1] = '\0';
