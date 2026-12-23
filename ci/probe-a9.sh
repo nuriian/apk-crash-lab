@@ -6,6 +6,9 @@ LOG=last_run_a9.log
 exec > "$LOG" 2>&1
 
 echo "=== probe a9 start $(date) ==="
+adb wait-for-device
+echo "release=$(adb shell getprop ro.build.version.release)"
+echo "sdk=$(adb shell getprop ro.build.version.sdk)"
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
@@ -53,3 +56,8 @@ adb logcat -d -v time | grep -Ei "bin.mt.plus|AndroidRuntime|libc|mtprotect|MTKS
 
 echo "--- files"
 adb shell ls -la /sdcard/a9_*.png /sdcard/ui.xml
+adb pull /sdcard/a9_1.png a9_1.png || true
+adb pull /sdcard/a9_2.png a9_2.png || true
+adb pull /sdcard/a9_3.png a9_3.png || true
+adb shell cat /sdcard/ui.xml > ui_last.xml || true
+echo "=== probe a9 done ==="
