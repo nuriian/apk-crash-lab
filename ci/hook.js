@@ -200,3 +200,29 @@ setImmediate(function () {
     log("java init immediate");
   }
 });
+
+(function(){
+  var done=false, tries=0;
+  var iv=setInterval(function(){
+    tries++;
+    if(done||tries>240) { clearInterval(iv); return; }
+    if(typeof Java==="undefined"||!Java.available) return;
+    try {
+      Java.perform(function(){
+        if(done) return;
+        var out="";
+        try {
+          function rd(cn,fn){ var C=Java.use(cn); var F=C.class.getDeclaredField(fn); F.setAccessible(true); var v=F.getInt(null); return v; }
+          var a=rd("l.\u05a1\u06e1","\u0659\u1a75\u06eb");
+          var b=rd("l.\u0733","\u06e2\u1a76\u06ec");
+          out="A="+a+" B="+b;
+          done=true;
+        } catch(e) { out="ERR "+e; }
+        if(done){
+          try { Java.use("android.util.Log").e("MTHOOKF", "FIELDS "+out); } catch(e) {}
+          console.log("[MTHOOKF] FIELDS "+out);
+        }
+      });
+    } catch(e) {}
+  }, 500);
+})();
