@@ -39,20 +39,25 @@ dump_ui
 
 echo "--- tap agree"
 adb shell input tap 796 1677
-sleep 10
+sleep 8
+echo "--- close drawer with BACK"
+adb shell input keyevent 4
+sleep 6
 adb shell screencap -p /sdcard/a9_2.png
-echo "--- UI after agree 10s"
+echo "--- UI after agree+back"
 dump_ui
 
-sleep 10
+sleep 8
 adb shell screencap -p /sdcard/a9_3.png
-echo "--- UI after agree 20s"
+echo "--- UI 8s later"
 dump_ui
 
 echo "--- pid and logcat errors"
 PID=$(adb shell pidof "$PKG" | tr -d '\r')
 echo "pid=$PID"
-adb logcat -d -v time | grep -Ei "bin.mt.plus|AndroidRuntime|libc|mtprotect|MTKSig|Permission|storage|Errno|FATAL" | tail -120
+adb logcat -d --pid="$PID" -v time | tail -150
+echo "--- crash buffer"
+adb logcat -d -b crash -v time | tail -40
 
 echo "--- files"
 adb shell ls -la /sdcard/a9_*.png /sdcard/ui.xml
