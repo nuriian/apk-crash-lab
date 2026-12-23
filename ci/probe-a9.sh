@@ -65,4 +65,8 @@ adb pull /sdcard/a9_1.png a9_1.png || true
 adb pull /sdcard/a9_2.png a9_2.png || true
 adb pull /sdcard/a9_3.png a9_3.png || true
 adb shell cat /sdcard/ui.xml > ui_last.xml || true
+echo "--- main log filtered"
+adb logcat -d -v time | grep -E "MTKSIG|AndroidRuntime|UnsatisfiedLink|libmtprotect|libMTKSig" | tail -120
+adb root >/dev/null 2>&1 || true; sleep 2; adb shell ls -l /data/user/0/bin.mt.plus/killer_origin.apk 2>&1 | tail -2
+
 echo "=== probe a9 done ==="
