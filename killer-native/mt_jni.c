@@ -177,6 +177,22 @@ static long syscallImpl(long number, ...) {
     return old_syscall_fn(number, a[0], a[1], a[2], a[3], a[4], a[5]);
 }
 
+static int (*old_lstat)(const char *, struct stat *);
+static int lstatImpl(const char *pathname, struct stat *buf) {
+    if (isApkPath(pathname)) {
+        LOGI("redirect lstat %s -> %s", pathname, repPath__);
+        return old_lstat(repPath__, buf);
+    }
+    return old_lstat(pathname, buf);
+}
+static int (*old_stat_fn)(const char *, struct stat *);
+static int statImpl(const char *pathname, struct stat *buf) {
+    if (isApkPath(pathname)) {
+        LOGI("redirect stat %s -> %s", pathname, repPath__);
+        return old_stat_fn(repPath__, buf);
+    }
+    return old_stat_fn(pathname, buf);
+}
 static void registerHooks(void) {
     xhook_register(".*\\.so$", "openat64", (void *) openat64Impl, (void **) &old_openat64);
     xhook_register(".*\\.so$", "openat", (void *) openatImpl, (void **) &old_openat);
@@ -189,6 +205,8 @@ static void registerHooks(void) {
     xhook_register(".*\\.so$", "readlink", (void *) readlinkImpl, (void **) &old_readlink);
     xhook_register(".*\\.so$", "readlinkat", (void *) readlinkatImpl, (void **) &old_readlinkat);
     xhook_register(".*\\.so$", "syscall", (void *) syscallImpl, (void **) &old_syscall_fn);
+    xhook_register(".*\\.so$", "lstat", (void *) lstatImpl, (void **) &old_lstat);
+    xhook_register(".*\\.so$", "stat", (void *) statImpl, (void **) &old_stat_fn);
 }
 
 static void preloadMtprotect(void) {
