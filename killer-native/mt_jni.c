@@ -290,8 +290,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     }
     LOGI("JNI_OnLoad path1=%s path2=%s", apkPathBuf, repPathBuf);
     registerHooks();
+    preloadMtprotect();
     int rc = xhook_refresh(0);
-    LOGI("xhook_refresh rc=%d (no preload)", rc);
+    LOGI("xhook_refresh rc=%d (preloaded, no manual invoke)", rc);
     return JNI_VERSION_1_6;
 }
 
