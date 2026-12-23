@@ -38,7 +38,7 @@ echo "--- UI after launch"
 dump_ui
 
 echo "--- tap agree"
-adb shell input tap 223 596
+adb shell input tap 796 1677
 sleep 10
 adb shell screencap -p /sdcard/a9_2.png
 echo "--- UI after agree 10s"
