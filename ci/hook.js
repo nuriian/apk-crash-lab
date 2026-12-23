@@ -210,19 +210,21 @@ setImmediate(function () {
     try {
       Java.perform(function(){
         if(done) return;
-        var out="";
+        var out=""; var ok=false;
         try {
-          function rd(cn,fn){ var C=Java.use(cn); var F=C.class.getDeclaredField(fn); F.setAccessible(true); var v=F.getInt(null); return v; }
+          var AT=Java.use("android.app.ActivityThread");
+          var app=AT.currentApplication();
+          if(app===null) { if(tries%20===0) console.log("[MTHOOKF] wait app tries="+tries); return; }
+          function rd(cn,fn){ var C=Java.use(cn); var F=C.class.getDeclaredField(fn); F.setAccessible(true); return F.getInt(null); }
           var a=rd("l.\u05a1\u06e1","\u0659\u1a75\u06eb");
           var b=rd("l.\u0733","\u06e2\u1a76\u06ec");
-          out="A="+a+" B="+b;
-          done=true;
+          out="A="+a+" B="+b; ok=true; done=true;
         } catch(e) { out="ERR "+e; }
-        if(done){
+        if(ok){
           try { Java.use("android.util.Log").e("MTHOOKF", "FIELDS "+out); } catch(e) {}
           console.log("[MTHOOKF] FIELDS "+out);
-        }
+        } else if(tries%20===0) console.log("[MTHOOKF] err "+out);
       });
-    } catch(e) {}
+    } catch(e) { if(tries%20===0) console.log("[MTHOOKF] outer "+e); }
   }, 500);
 })();
