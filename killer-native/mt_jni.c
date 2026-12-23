@@ -174,6 +174,30 @@ static void preloadMtprotect(void) {
     }
 }
 
+static void invokeMtJniOnLoad(JavaVM *vm) {
+    Dl_info info;
+    if (!dladdr((void *) &registerHooks, &info) || !info.dli_fname) {
+        LOGI("mt invoke: dladdr failed");
+        return;
+    }
+    char path[1024];
+    strncpy(path, info.dli_fname, sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char *slash = strrchr(path, '/');
+    if (!slash) return;
+    strcpy(slash + 1, "libmtprotect.so");
+    void *h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+    if (!h) { LOGI("mt invoke dlopen fail %s", dlerror()); return; }
+    typedef jint (*mt_onload_t)(JavaVM *, void *);
+    mt_onload_t fn = (mt_onload_t) dlsym(h, "JNI_OnLoad");
+    LOGI("mt invoke fn=%p", (void *) fn);
+    if (fn) {
+        jint r = fn(vm, NULL);
+        LOGI("mt invoke JNI_OnLoad rc=%d", (int) r);
+    }
+    dlclose(h);
+}
+
 static void readJavaProp(JNIEnv *env, const char *key, char *out, size_t outsz) {
     out[0] = '\0';
     jclass sys = (*env)->FindClass(env, "java/lang/System");
@@ -214,6 +238,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     preloadMtprotect();
     int rc = xhook_refresh(0);
     LOGI("xhook_refresh rc=%d", rc);
+    invokeMtJniOnLoad(vm);
     return JNI_VERSION_1_6;
 }
 
@@ -221,13 +246,6 @@ JNIEXPORT void JNICALL
 Java_bin_mt_signature_KillerApplication_hookApkPath(JNIEnv *env, __attribute__((unused)) jclass clazz, jstring apkPath, jstring repPath) {
     const char *a = (*env)->GetStringUTFChars(env, apkPath, 0);
     const char *r = (*env)->GetStringUTFChars(env, repPath, 0);
-    if (a && a[0] == '\0') {
-        apkPathBuf[0] = '\0';
-        repPathBuf[0] = '\0';
-        if (r) (*env)->ReleaseStringUTFChars(env, repPath, r);
-        (*env)->ReleaseStringUTFChars(env, apkPath, a);
-        return;
-    }
     if (a && r) {
         strncpy(apkPathBuf, a, sizeof(apkPathBuf) - 1);
         apkPathBuf[sizeof(apkPathBuf) - 1] = '\0';
