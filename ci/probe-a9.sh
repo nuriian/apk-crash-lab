@@ -1,0 +1,55 @@
+#!/system/bin/sh
+set -u
+APK="${1:-mt-killer23.apk}"
+PKG=bin.mt.plus
+LOG=last_run_a9.log
+exec > "$LOG" 2>&1
+
+echo "=== probe a9 start $(date) ==="
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
+adb shell input keyevent 82
+
+echo "--- install"
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+adb install -r -d -t "$APK" || exit 1
+adb shell pm grant "$PKG" android.permission.READ_EXTERNAL_STORAGE || true
+adb shell pm grant "$PKG" android.permission.WRITE_EXTERNAL_STORAGE || true
+adb shell appops set "$PKG" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true
+adb shell mkdir -p /sdcard/CI_TEST
+adb shell 'echo hello-a9 > /sdcard/CI_TEST/ci_test_file.txt'
+adb shell ls -la /sdcard/CI_TEST
+adb shell dumpsys package "$PKG" | grep -E "READ_EXTERNAL|WRITE_EXTERNAL|granted=" | head -20
+
+dump_ui() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  adb shell cat /sdcard/ui.xml | tr '>' '>\n' | grep -o 'text="[^"]*"' | grep -v 'text=""' | head -60
+}
+
+echo "--- launch"
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+sleep 15
+adb shell screencap -p /sdcard/a9_1.png
+echo "--- UI after launch"
+dump_ui
+
+echo "--- tap agree"
+adb shell input tap 223 596
+sleep 10
+adb shell screencap -p /sdcard/a9_2.png
+echo "--- UI after agree 10s"
+dump_ui
+
+sleep 10
+adb shell screencap -p /sdcard/a9_3.png
+echo "--- UI after agree 20s"
+dump_ui
+
+echo "--- pid and logcat errors"
+PID=$(adb shell pidof "$PKG" | tr -d '\r')
+echo "pid=$PID"
+adb logcat -d -v time | grep -Ei "bin.mt.plus|AndroidRuntime|libc|mtprotect|MTKSig|Permission|storage|Errno|FATAL" | tail -120
+
+echo "--- files"
+adb shell ls -la /sdcard/a9_*.png /sdcard/ui.xml
